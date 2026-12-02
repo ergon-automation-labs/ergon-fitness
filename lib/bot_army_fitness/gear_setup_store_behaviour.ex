@@ -5,4 +5,7 @@ defmodule BotArmyFitness.GearSetupStoreBehaviour do
 
   @callback get(binary) :: {:ok, String.t()}
   @callback put(binary, String.t()) :: {:ok, String.t()} | {:error, term}
+
+  @callback equipment(binary) :: {:ok, [String.t()] | nil} | {:error, term}
+  @callback put_equipment(binary, [String.t()]) :: {:ok, [String.t()]} | {:error, term}
 end

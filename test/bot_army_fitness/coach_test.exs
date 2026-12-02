@@ -136,7 +136,18 @@ defmodule BotArmyFitness.CoachTest do
       # someone's memory.
       unused = Enum.map(ExerciseCatalog.exercises(), & &1["value"]) -- Coach.movements()
 
-      assert unused == ["dip_hold_top"]
+      assert unused == [
+               "mace_360_swing",
+               "mace_10_to_2",
+               "mace_gravedigger",
+               "mace_overhead_press",
+               "mace_offset_row",
+               "mace_squat",
+               "mace_uppercut",
+               "mace_overhead_walk",
+               "dip_hold_top"
+             ]
+
       assert length(Coach.movements()) == 54
     end
   end
@@ -450,7 +461,9 @@ defmodule BotArmyFitness.CoachTest do
       session = Coach.owed_on(Coach.rotation_anchor())
       plan = Coach.plan(session, %{})
 
-      for slot <- plan["slots"], movement <- slot["movements"], movement["value"] == slot["pick"] do
+      for slot <- plan["slots"],
+          movement <- slot["movements"],
+          movement["value"] == slot["pick"] do
         reach = movement["reach"]
 
         assert is_map(reach), "the picked movement has no reach: #{movement["value"]}"

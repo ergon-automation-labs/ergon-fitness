@@ -89,7 +89,9 @@ defmodule BotArmyFitness.Coach do
           "slot" => "chest on its own",
           "works" => ["chest"],
           "sets" => @sets,
-          "options" => ["cable_fly"]
+          # The fly wants the wall. A push-up is the floor's own chest movement, so a floor
+          # day still has something to do in this slot.
+          "options" => ["cable_fly", "push_up"]
         },
         %{
           "slot" => "shoulders overhead",
@@ -195,7 +197,9 @@ defmodule BotArmyFitness.Coach do
           "slot" => "chest on its own",
           "works" => ["chest"],
           "sets" => @sets,
-          "options" => ["cable_fly"]
+          # The fly wants the wall. A push-up is the floor's own chest movement, so a floor
+          # day still has something to do in this slot.
+          "options" => ["cable_fly", "push_up"]
         },
         %{
           "slot" => "side shoulders",
@@ -367,6 +371,63 @@ defmodule BotArmyFitness.Coach do
   end
 
   def plan(_session, _history, _gear), do: nil
+
+  @doc """
+  The session as the muscle groups it trains, each with the movements that are around.
+
+  This is the today page's shape: the groups are the headline, and a movement appears under
+  a group only when its piece is in `available` (the equipment checked off as around right
+  now). Each movement is the same line `plan/3` builds, with her own next number beside it.
+
+  A group with no available movement answers `"needs"` with the equipment values that would
+  reach it, so a card can say what to check off instead of showing an empty group. `"done"`
+  is true when a movement that works the group has its newest set dated `date`, the day the
+  page is for.
+  """
+  @spec targets(term(), term(), term(), term(), term()) :: [map()]
+  def targets(session, history, gear, available, %Date{} = date)
+      when is_map(session) and is_map(history) and is_map(gear) and is_list(available) do
+    movements = session["slots"] |> Enum.flat_map(& &1["options"]) |> Enum.uniq()
+    worked = session["slots"] |> Enum.flat_map(& &1["works"]) |> MapSet.new()
+    day = Date.to_iso8601(date)
+
+    for group <- ExerciseCatalog.groups(), MapSet.member?(worked, group) do
+      reaching = Enum.filter(movements, &ExerciseCatalog.works?(&1, group))
+      here = Enum.filter(reaching, &offered?(&1, available, gear))
+
+      %{
+        "group" => group,
+        "label" => ExerciseCatalog.group_label(group),
+        "done" => Enum.any?(reaching, &done_on?(history, &1, day)),
+        "movements" => Enum.map(here, &movement_line(&1, history, gear)),
+        "needs" =>
+          if(here == [],
+            do: reaching |> Enum.map(&missing(&1, available)) |> Enum.uniq(),
+            else: []
+          )
+      }
+    end
+  end
+
+  # A movement is offered when its piece is checked off as around and the room as it stands
+  # can do it: a horizontal push on a floor day is not offered at all.
+  defp offered?(movement, available, gear) do
+    ExerciseCatalog.equipment_for(movement) in available and Gear.ready?(movement, gear)
+  end
+
+  # What stands between a movement and the page: the piece if it is not around, otherwise
+  # the room's own requirement (the wall attachment).
+  defp missing(movement, available) do
+    if ExerciseCatalog.equipment_for(movement) in available,
+      do: Gear.needs(movement) || ExerciseCatalog.equipment_for(movement),
+      else: ExerciseCatalog.equipment_for(movement)
+  end
+
+  defp done_on?(history, movement, day) do
+    history
+    |> Map.get(movement, [])
+    |> Enum.any?(&(is_map(&1) and &1["date"] == day))
+  end
 
   @doc """
   Every muscle group the rotation works, in the catalog's reading order.

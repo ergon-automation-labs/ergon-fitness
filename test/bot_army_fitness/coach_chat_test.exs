@@ -51,7 +51,8 @@ defmodule BotArmyFitness.CoachChatTest do
 
       # The MaxPRO is a level, not a weight — the mistake the load kind exists to prevent.
       assert gym =~ "resistance level 1–25"
-      assert gym =~ "kg, at 5, 11.5, 18, 24.5, 31, 37.5, 44"
+      assert gym =~ "Adjustable kettlebell (lb, at 11, 25.4, 39.7, 54, 68.3, 82.7, 97)"
+      assert gym =~ "Adjustable mace (lb, at 6.6, 8.8, 11, 13.2, 15.4, 17.6)"
       assert gym =~ "bodyweight"
     end
   end
@@ -119,7 +120,7 @@ defmodule BotArmyFitness.CoachChatTest do
         })
 
       assert facts =~ "the last day she trained was 2026-10-14"
-      assert facts =~ "Two-hand swing — 24.5 kg × 12 reps"
+      assert facts =~ "Two-hand swing — 54 lb × 12 reps"
       assert facts =~ "Pull-up — 8 reps"
     end
 

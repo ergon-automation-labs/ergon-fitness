@@ -151,10 +151,16 @@ defmodule BotArmyFitness.CoachChat do
     do: "resistance level #{equipment["min"]}–#{equipment["max"]}, the number the device shows"
 
   defp load_words(%{"load" => "kg", "settings" => settings}) when is_list(settings),
-    do: "kg, at #{Enum.map_join(settings, ", ", &number_words/1)}"
+    do: "lb, at #{Enum.map_join(settings, ", ", &BotArmyFitness.Pounds.display/1)}"
 
-  defp load_words(%{"load" => "kg"} = equipment),
-    do: "kg, #{equipment["min"]}–#{equipment["max"]} in #{equipment["step"]} kg steps"
+  defp load_words(%{"load" => "kg", "min" => min, "max" => max, "step" => step}) do
+    settings =
+      min
+      |> Stream.iterate(&(&1 + step))
+      |> Enum.take_while(&(&1 <= max + 1.0e-9))
+
+    "lb, at #{Enum.map_join(settings, ", ", &BotArmyFitness.Pounds.display/1)}"
+  end
 
   defp load_words(_equipment), do: "unknown"
 
@@ -239,8 +245,17 @@ defmodule BotArmyFitness.CoachChat do
 
   defp next_words(_next), do: "no number to reach for yet — hers to set"
 
-  defp load_words_for("level", value), do: "level #{number_words(value)}"
-  defp load_words_for(_kind, value), do: "#{number_words(value)} kg"
+  defp load_words_for("level", value) do
+    case BotArmyFitness.MaxproLevels.kg(value) do
+      nil ->
+        "level #{number_words(value)}"
+
+      kg ->
+        "level #{number_words(value)} (#{BotArmyFitness.Pounds.display(kg)} lb per side)"
+    end
+  end
+
+  defp load_words_for(_kind, value), do: "#{BotArmyFitness.Pounds.display(value)} lb"
 
   # The catalog stores whole kilograms as floats (a ladder is a ladder, and 5.0 steps by
   # 5.0). A model handed "5.0 kg" will say it back as "5.0 kg" to a person who thinks of it

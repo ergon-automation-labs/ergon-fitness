@@ -285,8 +285,8 @@ defmodule BotArmyFitness.ExerciseCatalogTest do
              }
     end
 
-    test "every movement value the vocabulary names exists, and the gym has fifty-five" do
-      assert length(ExerciseCatalog.exercises()) == 55
+    test "every movement value the vocabulary names exists, and the gym has sixty-three" do
+      assert length(ExerciseCatalog.exercises()) == 63
 
       counts =
         ExerciseCatalog.equipment()
@@ -296,6 +296,7 @@ defmodule BotArmyFitness.ExerciseCatalogTest do
                "maxpro" => 17,
                "dumbbells" => 15,
                "kettlebell" => 7,
+               "mace" => 8,
                "dip_bars" => 6,
                "pull_up_bar" => 7,
                "floor" => 3
@@ -321,7 +322,12 @@ defmodule BotArmyFitness.ExerciseCatalogTest do
       # The measure is the whole point: a hold counts seconds, and `Progression` must not read
       # a plank as a ladder of planks. 20 seconds is the floor because a shorter hold teaches
       # nobody the brace, and 60 is the top of the window rather than a target.
-      assert ExerciseCatalog.target("plank") == %{"measure" => "seconds", "min" => 20, "max" => 60}
+      assert ExerciseCatalog.target("plank") == %{
+               "measure" => "seconds",
+               "min" => 20,
+               "max" => 60
+             }
+
       assert ExerciseCatalog.muscles_for("plank")["main"] == ["abs"]
       # No load: the floor takes no number, so a card must not offer one.
       assert ExerciseCatalog.load_kind("floor") == "bodyweight"
@@ -349,7 +355,7 @@ defmodule BotArmyFitness.ExerciseCatalogTest do
 
     test "the menu names the equipment that is actually here" do
       assert ExerciseCatalog.equipment() |> Enum.map(& &1["value"]) ==
-               ~w(maxpro dumbbells kettlebell dip_bars pull_up_bar floor)
+               ~w(maxpro dumbbells kettlebell mace dip_bars pull_up_bar floor)
 
       assert WorkoutTypes.values() |> Enum.member?("strength")
     end

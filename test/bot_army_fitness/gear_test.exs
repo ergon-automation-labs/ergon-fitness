@@ -66,10 +66,16 @@ defmodule BotArmyFitness.GearTest do
   end
 
   describe "what a movement asks of the room" do
-    test "a movement done lying down works with the cable machine on the floor" do
-      for movement <- ~w(cable_chest_press cable_fly cable_crunch) do
-        assert Gear.needs(movement) == nil
-        assert Gear.ready?(movement, Gear.state())
+    test "a crunch done lying down works with the cable machine on the floor" do
+      assert Gear.needs("cable_crunch") == nil
+      assert Gear.ready?("cable_crunch", Gear.state())
+    end
+
+    test "horizontal pushes on the MaxPRO are excluded from the floor: they need the wall" do
+      for movement <- ~w(cable_chest_press cable_fly) do
+        assert Gear.needs(movement) == "wall"
+        refute Gear.ready?(movement, Gear.state())
+        assert Gear.ready?(movement, %{"maxpro" => "wall"})
       end
     end
 
@@ -107,7 +113,7 @@ defmodule BotArmyFitness.GearTest do
         |> Enum.filter(&Gear.ready?(&1, Gear.state()))
         |> Enum.sort()
 
-      assert floor_ready == ~w(cable_chest_press cable_crunch cable_fly)
+      assert floor_ready == ~w(cable_crunch)
     end
 
     test "a name outside the gym asks nothing of the room" do

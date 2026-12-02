@@ -99,6 +99,11 @@ defmodule BotArmyFitness.NATS.Consumer do
       description: "Record where the cable machine stands: floor or wall"
     },
     %{
+      subject: "fitness.gear.equipment",
+      type: :request_reply,
+      description: "Check off what is around right now (equipment values); the today page narrows to it"
+    },
+    %{
       subject: "fitness.graph.series",
       type: :request_reply,
       description: "Every graph this bot can draw from her log, with the points behind each one"
@@ -397,6 +402,12 @@ defmodule BotArmyFitness.NATS.Consumer do
         publish_reply(
           nats_msg.reply_to,
           BotArmyFitness.Handlers.GearSetupHandler.handle_setup(message)
+        )
+
+      "fitness.gear.equipment" ->
+        publish_reply(
+          nats_msg.reply_to,
+          BotArmyFitness.Handlers.GearEquipmentHandler.handle_equipment(message)
         )
 
       "fitness.graph.series" ->
