@@ -66,9 +66,10 @@ defmodule BotArmyFitness.GearTest do
   end
 
   describe "what a movement asks of the room" do
-    test "a crunch done lying down works with the cable machine on the floor" do
-      assert Gear.needs("cable_crunch") == nil
-      assert Gear.ready?("cable_crunch", Gear.state())
+    test "the crunch needs the wall: a floor-level cable cannot resist it" do
+      assert Gear.needs("cable_crunch") == "wall"
+      refute Gear.ready?("cable_crunch", Gear.state())
+      assert Gear.ready?("cable_crunch", %{"maxpro" => "wall"})
     end
 
     test "horizontal pushes on the MaxPRO are excluded from the floor: they need the wall" do
@@ -92,10 +93,12 @@ defmodule BotArmyFitness.GearTest do
       # bar are ready however the cable is standing — a plan that made a kettlebell wait on
       # a wall would be a plan inventing a dependency.
       for movement <- ExerciseCatalog.by_equipment("maxpro") do
-        assert Gear.needs(movement["value"]) in [nil, "wall"]
+        assert Gear.needs(movement["value"]) in ["floor", "wall"]
+        assert Gear.ready?(movement["value"], %{"maxpro" => Gear.needs(movement["value"])})
 
-        refute Gear.ready?(movement["value"], Gear.state()) and
-                 Gear.needs(movement["value"]) == "wall"
+        refute Gear.ready?(movement["value"], %{
+                 "maxpro" => other_setup(Gear.needs(movement["value"]))
+               })
       end
 
       for equipment <- ExerciseCatalog.equipment(),
@@ -106,15 +109,32 @@ defmodule BotArmyFitness.GearTest do
       end
     end
 
-    test "the floor's ready set is exactly the movements that are done lying down" do
-      floor_ready =
+    test "the floor setting runs the low-pulley movements, and the wall runs the rest" do
+      on_floor =
         ExerciseCatalog.by_equipment("maxpro")
         |> Enum.map(& &1["value"])
         |> Enum.filter(&Gear.ready?(&1, Gear.state()))
         |> Enum.sort()
 
-      assert floor_ready == ~w(cable_crunch)
+      assert on_floor == ~w(cable_glute_kickback cable_pull_through)
+
+      on_wall =
+        ExerciseCatalog.by_equipment("maxpro")
+        |> Enum.map(& &1["value"])
+        |> Enum.filter(&Gear.ready?(&1, %{"maxpro" => "wall"}))
+
+      assert length(on_wall) == length(ExerciseCatalog.by_equipment("maxpro")) - 2
     end
+
+    test "the crunch and the press need the wall, and the floor setting cannot do them" do
+      for movement <- ~w(cable_crunch cable_chest_press cable_fly) do
+        assert Gear.needs(movement) == "wall"
+        refute Gear.ready?(movement, Gear.state())
+      end
+    end
+
+    defp other_setup("floor"), do: "wall"
+    defp other_setup("wall"), do: "floor"
 
     test "a name outside the gym asks nothing of the room" do
       assert Gear.needs("bench_press_with_a_barbell_we_do_not_have") == nil

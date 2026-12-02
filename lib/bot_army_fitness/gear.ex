@@ -16,12 +16,11 @@ defmodule BotArmyFitness.Gear do
 
   The line between them is the height the cable leaves the machine at, so it is short:
 
-    * a **lying** core movement works from a floor-level cable — the crunch, done on her
-      back with the unit on the floor. Horizontal pushes are not on the floor list: a
-      press or a fly on the MaxPRO wants the wall attachment, and on a floor day they are
-      not offered at all
-    * everything else on the MaxPRO wants a pulley above the floor: a pulldown, a row, a
-      face pull, a press from a standing or seated position, a pushdown
+    * a **floor** movement works from a cable at floor level: the pull-through and the
+      glute kickback, both done low on the cable. These need the floor setting
+    * every other movement on the MaxPRO wants a pulley above the floor, the wall
+      attachment: a press, a pulldown, a row, a crunch (the start of a crunch is already
+      below a floor-level cable, so it cannot be resisted there)
 
   Nothing here declares a movement impossible. `ready?/2` is an *ordering* fact: the
   plans built from it lead with what works in the room as it stands, and a movement that
@@ -50,11 +49,10 @@ defmodule BotArmyFitness.Gear do
   @floor "floor"
   @wall "wall"
 
-  # The MaxPRO movements that work with the unit on the floor: the crunch is done lying
-  # down, so the cable leaves the machine at floor level, which is where a floor day has it.
-  # Horizontal pushes (the press, the fly) are excluded on purpose: they need the wall.
-  # Every other movement of the piece wants a pulley above the floor.
-  @from_the_floor ~w(cable_crunch)
+  # The MaxPRO movements that work with the unit on the floor setting: the cable leaves the
+  # machine at floor level, so the movement is done low on the cable. Every other movement
+  # of the piece wants the wall attachment's pulley above the floor.
+  @from_the_floor ~w(cable_pull_through cable_glute_kickback)
 
   @positions [@floor, @wall]
 
@@ -113,7 +111,7 @@ defmodule BotArmyFitness.Gear do
   def needs(movement) do
     cond do
       ExerciseCatalog.equipment_for(movement) != "maxpro" -> nil
-      movement in @from_the_floor -> nil
+      movement in @from_the_floor -> @floor
       true -> @wall
     end
   end
@@ -145,6 +143,7 @@ defmodule BotArmyFitness.Gear do
   """
   @spec words(term()) :: String.t() | nil
   def words(@wall), do: "the wall attachment"
+  def words(@floor), do: "the floor setting"
   def words(_needs), do: nil
 
   # The newest kettlebell set across every kettlebell movement, by the day it was logged.
