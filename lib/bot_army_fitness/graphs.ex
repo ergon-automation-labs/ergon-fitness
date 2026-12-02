@@ -140,7 +140,7 @@ defmodule BotArmyFitness.Graphs do
           unit,
           "line",
           "one point per day you trained it — the number that piece itself shows, never compared with another",
-          heaviest_by_day(sets)
+          heaviest_by_day(sets, unit)
         )
     end
   end
@@ -192,11 +192,11 @@ defmodule BotArmyFitness.Graphs do
 
   # One point per day: the heaviest number she kept on that day. A day can hold several
   # sets and a graph of all of them would draw a sawtooth nobody pressed.
-  defp heaviest_by_day(sets) do
+  defp heaviest_by_day(sets, unit) do
     sets
     |> Enum.group_by(&date_of/1)
     |> Enum.reject(fn {date, _rows} -> is_nil(date) end)
-    |> Enum.map(fn {date, rows} -> {date, heaviest(rows)} end)
+    |> Enum.map(fn {date, rows} -> {date, heaviest(rows, unit)} end)
     |> Enum.reject(fn {_date, value} -> is_nil(value) end)
     |> Enum.sort_by(fn {date, _value} -> date end, Date)
     |> Enum.map(fn {date, value} ->
@@ -207,14 +207,22 @@ defmodule BotArmyFitness.Graphs do
   # The load when the piece carries a number, and the count when it does not: a pull-up
   # has no weight to climb, so what moves there is the reps. One rule, either way, and the
   # series says which one it is in.
-  defp heaviest(rows) do
-    loads = rows |> Enum.map(& &1["load_value"]) |> Enum.reject(&is_nil/1)
+  defp heaviest(rows, unit) do
+    loads =
+      rows
+      |> Enum.map(& &1["load_value"])
+      |> Enum.reject(&is_nil/1)
+      |> Enum.map(&in_unit(&1, unit))
 
     case loads do
       [] -> rows |> Enum.map(&amount_of(&1, "reps")) |> max_or_nil()
       loads -> Enum.max(loads)
     end
   end
+
+  # A kilogram load is plotted in pounds; a level is already the number the device shows.
+  defp in_unit(load, "lb") when is_number(load), do: BotArmyFitness.Pounds.from_kg(load)
+  defp in_unit(load, _unit), do: load
 
   defp max_or_nil([]), do: nil
   defp max_or_nil(values), do: Enum.max(values)
@@ -229,7 +237,7 @@ defmodule BotArmyFitness.Graphs do
 
       %{"equipment" => equipment, "measure" => measure} ->
         case ExerciseCatalog.load_kind(equipment) do
-          "kg" -> {"kg", measure}
+          "kg" -> {"lb", measure}
           "level" -> {"level", measure}
           _other -> {measure, measure}
         end

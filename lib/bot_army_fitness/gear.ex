@@ -16,8 +16,10 @@ defmodule BotArmyFitness.Gear do
 
   The line between them is the height the cable leaves the machine at, so it is short:
 
-    * a **lying** movement works from a floor-level cable — the press, the fly, the
-      crunch, all done on her back with the unit on the floor
+    * a **lying** core movement works from a floor-level cable — the crunch, done on her
+      back with the unit on the floor. Horizontal pushes are not on the floor list: a
+      press or a fly on the MaxPRO wants the wall attachment, and on a floor day they are
+      not offered at all
     * everything else on the MaxPRO wants a pulley above the floor: a pulldown, a row, a
       face pull, a press from a standing or seated position, a pushdown
 
@@ -48,10 +50,11 @@ defmodule BotArmyFitness.Gear do
   @floor "floor"
   @wall "wall"
 
-  # The MaxPRO movements that work with the unit on the floor: each is done lying down,
-  # so the cable leaves the machine at floor level, which is exactly where a floor day
-  # has it. Every other movement of the piece wants a pulley above the floor.
-  @from_the_floor ~w(cable_chest_press cable_fly cable_crunch)
+  # The MaxPRO movements that work with the unit on the floor: the crunch is done lying
+  # down, so the cable leaves the machine at floor level, which is where a floor day has it.
+  # Horizontal pushes (the press, the fly) are excluded on purpose: they need the wall.
+  # Every other movement of the piece wants a pulley above the floor.
+  @from_the_floor ~w(cable_crunch)
 
   @positions [@floor, @wall]
 

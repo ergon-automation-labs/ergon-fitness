@@ -135,6 +135,12 @@ defmodule BotArmyFitness.ExerciseCatalog do
       "load" => @kg,
       "settings" => [5.0, 11.5, 18.0, 24.5, 31.0, 37.5, 44.0]
     },
+    %{
+      "value" => "mace",
+      "label" => "Adjustable mace",
+      "load" => @kg,
+      "settings" => [3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+    },
     %{"value" => "dip_bars", "label" => "Dip bars", "load" => @bodyweight},
     %{"value" => "pull_up_bar", "label" => "Pull-up bar", "load" => @bodyweight},
     # The piece that needs no setting up, and the one every other piece stands on. It is
@@ -621,6 +627,89 @@ defmodule BotArmyFitness.ExerciseCatalog do
       }
     },
     %{
+      "value" => "mace_360_swing",
+      "label" => "360 swing",
+      "equipment" => "mace",
+      "activity" => "strength",
+      "measure" => "reps",
+      "min" => 8,
+      "max" => 12,
+      "muscles" => %{"main" => ["side_delts"], "also" => ["obliques", "abs", "forearms"]}
+    },
+    %{
+      "value" => "mace_10_to_2",
+      "label" => "10 to 2",
+      "equipment" => "mace",
+      "activity" => "strength",
+      "measure" => "reps",
+      "min" => 8,
+      "max" => 12,
+      "muscles" => %{"main" => ["front_delts"], "also" => ["obliques", "abs", "forearms"]}
+    },
+    %{
+      "value" => "mace_gravedigger",
+      "label" => "Gravedigger",
+      "equipment" => "mace",
+      "activity" => "strength",
+      "measure" => "reps",
+      "min" => 8,
+      "max" => 12,
+      "muscles" => %{
+        "main" => ["glutes", "hamstrings"],
+        "also" => ["lower_back", "abs", "forearms"]
+      }
+    },
+    %{
+      "value" => "mace_overhead_press",
+      "label" => "Overhead press",
+      "equipment" => "mace",
+      "activity" => "strength",
+      "measure" => "reps",
+      "min" => 6,
+      "max" => 10,
+      "muscles" => %{"main" => ["front_delts"], "also" => ["triceps", "abs", "forearms"]}
+    },
+    %{
+      "value" => "mace_offset_row",
+      "label" => "Offset row",
+      "equipment" => "mace",
+      "activity" => "strength",
+      "measure" => "reps",
+      "min" => 8,
+      "max" => 12,
+      "muscles" => %{"main" => ["lats", "upper_back"], "also" => ["biceps", "forearms"]}
+    },
+    %{
+      "value" => "mace_squat",
+      "label" => "Mace squat",
+      "equipment" => "mace",
+      "activity" => "strength",
+      "measure" => "reps",
+      "min" => 8,
+      "max" => 12,
+      "muscles" => %{"main" => ["quads", "glutes"], "also" => ["abs", "forearms", "hamstrings"]}
+    },
+    %{
+      "value" => "mace_uppercut",
+      "label" => "Uppercut",
+      "equipment" => "mace",
+      "activity" => "strength",
+      "measure" => "reps",
+      "min" => 8,
+      "max" => 12,
+      "muscles" => %{"main" => ["obliques", "abs"], "also" => ["front_delts", "forearms"]}
+    },
+    %{
+      "value" => "mace_overhead_walk",
+      "label" => "Overhead walk",
+      "equipment" => "mace",
+      "activity" => "strength",
+      "measure" => "seconds",
+      "min" => 30,
+      "max" => 60,
+      "muscles" => %{"main" => ["front_delts"], "also" => ["abs", "quads", "calves", "forearms"]}
+    },
+    %{
       "value" => "dip",
       "label" => "Dip",
       "equipment" => "dip_bars",
@@ -836,6 +925,10 @@ defmodule BotArmyFitness.ExerciseCatalog do
   @doc "Whether a value names a piece of equipment in this gym."
   @spec equipment_value?(term()) :: boolean()
   def equipment_value?(value), do: Enum.any?(@equipment, &(&1["value"] == value))
+
+  @doc "The equipment values, in the menu's order."
+  @spec equipment_values() :: [String.t()]
+  def equipment_values, do: Enum.map(@equipment, & &1["value"])
 
   @doc """
   What a number means on a piece of equipment, or `nil` for a name this gym does not have.

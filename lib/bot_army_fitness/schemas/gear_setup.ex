@@ -12,13 +12,14 @@ defmodule BotArmyFitness.Schemas.GearSetup do
   use Ecto.Schema
   import Ecto.Changeset
 
-  alias BotArmyFitness.Gear
+  alias BotArmyFitness.{ExerciseCatalog, Gear}
 
   @primary_key {:id, Ecto.UUID, autogenerate: true}
 
   schema "gear_setups" do
     field(:tenant_id, Ecto.UUID)
     field(:maxpro, :string)
+    field(:equipment, {:array, :string})
 
     timestamps()
   end
@@ -26,9 +27,10 @@ defmodule BotArmyFitness.Schemas.GearSetup do
   @doc false
   def changeset(gear_setup, attrs) do
     gear_setup
-    |> cast(attrs, [:tenant_id, :maxpro])
+    |> cast(attrs, [:tenant_id, :maxpro, :equipment])
     |> validate_required([:tenant_id, :maxpro])
     |> validate_inclusion(:maxpro, Gear.positions())
+    |> validate_subset(:equipment, ExerciseCatalog.equipment_values())
     |> unique_constraint(:tenant_id)
   end
 end

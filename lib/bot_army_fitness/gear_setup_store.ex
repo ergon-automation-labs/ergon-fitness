@@ -79,5 +79,43 @@ defmodule BotArmyFitness.GearSetupStore do
 
   def put(_tenant_id, _position), do: {:error, :bad_position}
 
+  @doc """
+  What is around right now, as equipment values, or `nil` when the house has never checked
+  anything off (the whole gym, which is the state a new house is in).
+
+  Raises if the database cannot be read, for the same reason `get/1` does: an outage must
+  not be drawn as "everything is here".
+  """
+  @impl true
+  def equipment(tenant_id) when is_binary(tenant_id) do
+    case Repo.get_by(GearSetup, tenant_id: tenant_id) do
+      nil -> {:ok, nil}
+      %GearSetup{equipment: equipment} -> {:ok, equipment}
+    end
+  end
+
+  @doc """
+  Record what is around right now. Writes only the equipment column, so the cable's
+  position is never touched by a check-off, and a house with no row yet starts on the floor.
+  """
+  @impl true
+  def put_equipment(tenant_id, equipment) when is_binary(tenant_id) and is_list(equipment) do
+    changeset =
+      GearSetup.changeset(
+        %GearSetup{id: Ecto.UUID.generate()},
+        %{"tenant_id" => tenant_id, "maxpro" => List.first(Gear.positions()), "equipment" => equipment}
+      )
+
+    case Repo.insert(changeset,
+           on_conflict: [set: [equipment: equipment, updated_at: now()]],
+           conflict_target: :tenant_id
+         ) do
+      {:ok, %GearSetup{equipment: written}} -> {:ok, written}
+      {:error, changeset} ->
+        Logger.error("Failed to record the equipment check-off: #{inspect(changeset.errors)}")
+        {:error, :database_error}
+    end
+  end
+
   defp now, do: DateTime.utc_now() |> DateTime.truncate(:microsecond)
 end

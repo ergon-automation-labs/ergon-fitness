@@ -60,7 +60,16 @@ defmodule BotArmyFitness.Handlers.CoachTodayHandler do
 
   require Logger
 
-  alias BotArmyFitness.{Coach, Gear, GearSetupStore, HouseholdDay, Scheduler, WorkoutSetStore}
+  alias BotArmyFitness.{
+    Coach,
+    ExerciseCatalog,
+    Gear,
+    GearSetupStore,
+    HouseholdDay,
+    Scheduler,
+    WorkoutSetStore
+  }
+
   alias BotArmyLibraryCore.Tenant
   alias BotArmyLibraryRuntime.NATS.Reply
 
@@ -81,7 +90,17 @@ defmodule BotArmyFitness.Handlers.CoachTodayHandler do
     with {:ok, days} when is_integer(days) and days >= 0 <- days_trained(),
          session when is_map(session) <- Coach.owed_on(date),
          {:ok, history} <- history(tenant_id, session),
-         {:ok, position} <- gear_position(tenant_id) do
+         {:ok, position} <- gear_position(tenant_id),
+         {:ok, checked} <- equipment(tenant_id) do
+      gear = Gear.state(history, position)
+      available = checked || ExerciseCatalog.equipment_values()
+
+      planned =
+        session
+        |> Coach.plan(history, gear)
+        |> Map.put("targets", Coach.targets(session, history, gear, available, date))
+        |> Map.put("available", available)
+
       Reply.ok(%{
         "rotation" => %{
           "length" => Coach.session_count(),
@@ -89,7 +108,7 @@ defmodule BotArmyFitness.Handlers.CoachTodayHandler do
           "days_trained" => days,
           "date" => Date.to_iso8601(date)
         },
-        "session" => Coach.plan(session, history, Gear.state(history, position))
+        "session" => planned
       })
     else
       # A read of the log that came back as something other than a count is the same
@@ -147,6 +166,22 @@ defmodule BotArmyFitness.Handlers.CoachTodayHandler do
     end
   rescue
     e -> {:error, e}
+  end
+
+  # What is checked off as around right now. `nil` (never checked anything) is the whole
+  # gym, and it is answered as `nil` rather than guessed here; a failed read is `:read_failed`.
+  defp equipment(tenant_id) do
+    case equipment_store().equipment(tenant_id) do
+      {:ok, nil} -> {:ok, nil}
+      {:ok, list} when is_list(list) -> {:ok, list}
+      other -> {:error, {:unexpected_equipment_reply, other}}
+    end
+  rescue
+    e -> {:error, e}
+  end
+
+  defp equipment_store do
+    Application.get_env(:bot_army_fitness, :gear_setup_store, GearSetupStore)
   end
 
   defp gear_store do

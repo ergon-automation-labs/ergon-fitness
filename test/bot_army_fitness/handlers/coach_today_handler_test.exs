@@ -31,6 +31,7 @@ defmodule BotArmyFitness.Handlers.CoachTodayHandlerTest do
     # The room's state is its own store. Every test here starts on a floor day — the
     # catalog's default — and the tests that care about the wall override this stub.
     stub(BotArmyFitness.GearSetupStoreMock, :get, fn _tenant -> {:ok, "floor"} end)
+    stub(BotArmyFitness.GearSetupStoreMock, :equipment, fn _tenant -> {:ok, nil} end)
 
     :ok
   end
