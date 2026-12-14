@@ -25,6 +25,7 @@ defmodule BotArmyFitness.Handlers.WorkoutHandler do
   alias BotArmyFitness.ExerciseCatalog
   alias BotArmyFitness.WorkoutTypes
   alias BotArmyLibraryRuntime.NATS.Reply
+  alias BotArmyLibraryRuntime.NATS.Requirements
 
   @doc """
   The options a picker may offer: the activities, the intensities, and the gym.
@@ -244,23 +245,21 @@ defmodule BotArmyFitness.Handlers.WorkoutHandler do
   # body, so accept both shapes.
   defp log_payload(message), do: message["payload"] || message
 
+  # The fields this door cannot log without. The row is where both the refusal and the
+  # advertised `required:` come from, so the two cannot drift.
+  @requires %{"fitness.workout.log" => ["workout_type", "duration_minutes"]}
+
+  @doc "The fields this door cannot answer without."
+  def required_fields(subject), do: Requirements.required(@requires, subject)
+
   defp validate_log_payload(payload) when is_map(payload) do
-    with :ok <- require_field(payload, "workout_type"),
-         :ok <- require_field(payload, "duration_minutes") do
-      :ok
-    else
-      error -> error
+    case Requirements.missing(payload, required_fields("fitness.workout.log")) do
+      [] -> :ok
+      missing -> {:error, {:missing_fields, missing}}
     end
   end
 
   defp validate_log_payload(_), do: {:error, :invalid_payload}
-
-  defp require_field(payload, field) do
-    case payload do
-      %{^field => value} when value not in [nil, ""] -> :ok
-      _ -> {:error, {:missing_field, field}}
-    end
-  end
 
   defp ok_reply(workout, payload) do
     Reply.ok(%{
@@ -273,8 +272,9 @@ defmodule BotArmyFitness.Handlers.WorkoutHandler do
     })
   end
 
-  defp invalid_reply({:missing_field, field}) do
-    Reply.error("missing required field: #{field}", :validation_error)
+  defp invalid_reply({:missing_fields, missing}) do
+    subject = "fitness.workout.log"
+    Requirements.refuse(subject, required_fields(subject), missing)
   end
 
   defp invalid_reply(reason) do
