@@ -32,8 +32,17 @@ defmodule BotArmyFitness.Handlers.WorkoutHandlerTest do
         |> decode()
 
       assert reply["ok"] == false
-      assert reply["code"] == "validation_error"
-      assert reply["error"] =~ "workout_type"
+
+      # The fleet's code for "you forgot one" is not the same as "the value was bad":
+      # a caller can act on this one by adding the field.
+      assert reply["code"] == "missing_fields"
+      assert reply["missing"] == ["workout_type"]
+
+      assert reply["error"] ==
+               "fitness.workout.log needs workout_type, duration_minutes; " <>
+                 "missing: workout_type"
+
+      assert reply["origin"] == %{"bot" => nil, "node" => nil}
     end
 
     test "answers with a refusal for a missing duration_minutes" do
@@ -44,6 +53,8 @@ defmodule BotArmyFitness.Handlers.WorkoutHandlerTest do
         |> decode()
 
       assert reply["ok"] == false
+      assert reply["code"] == "missing_fields"
+      assert reply["missing"] == ["duration_minutes"]
       assert reply["error"] =~ "duration_minutes"
     end
 
