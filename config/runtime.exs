@@ -35,11 +35,26 @@ end
 # process was started with -- including NATS_PORT=42991 on a test run. A test
 # suite that looks hermetic can therefore be talking to the live broker. See
 # docs/runbooks/KNOWN_ISSUE_DOTENV_IN_VM_OVERRIDES_THE_TEST_BROKER.md.
-nats_host = System.get_env("NATS_HOST", "localhost")
-nats_port = System.get_env("NATS_PORT", "4223") |> String.to_integer()
+#
+# A test run cannot choose production, whatever the shell says. App config beats the
+# environment, so the `:test` branch below overrides an exported `NATS_PORT=4222` instead
+# of obeying it. On 2026-12-15 a `make test-all` with `NATS_PORT=4222` exported pointed
+# every bot suite at the live broker and published the handler tests' `outcomes.*`
+# events — this bot wrote 22 `workout_log_invalid` and 2 `workout_log_failed` rows that
+# the fleet's activity axis recorded as a day of real work.
+if config_env() == :test do
+  config :bot_army_library_runtime, :nats,
+    servers: [{"localhost", 4223}],
+    ping_interval: 5000,
+    max_reconnect_attempts: 3,
+    reconnect_delay_ms: 100
+else
+  nats_host = System.get_env("NATS_HOST", "localhost")
+  nats_port = System.get_env("NATS_PORT", "4223") |> String.to_integer()
 
-config :bot_army_library_runtime, :nats,
-  servers: [{nats_host, nats_port}],
-  ping_interval: 5000,
-  max_reconnect_attempts: 3,
-  reconnect_delay_ms: 100
+  config :bot_army_library_runtime, :nats,
+    servers: [{nats_host, nats_port}],
+    ping_interval: 5000,
+    max_reconnect_attempts: 3,
+    reconnect_delay_ms: 100
+end
