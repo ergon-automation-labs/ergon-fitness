@@ -166,6 +166,82 @@ defmodule BotArmyFitness.Handlers.TodayPlanHandlerTest do
     end
   end
 
+  describe "handle_request/1 when the store is not there" do
+    # Measured 2026-12-16: this was the census's only silent door. `handle_request/1` called
+    # `DailyPlanStore.get_today/1`, i.e. `Repo.get_by/3` with a 15 s default checkout and no
+    # rescue, from the consumer's own process. While a pool drained the caller heard nothing
+    # at all, and a raise would have taken every fitness subscription down with it.
+    setup do
+      previous = Application.fetch_env(:bot_army_fitness, :daily_plan_store)
+      on_exit(fn -> restore(:daily_plan_store, previous) end)
+      :ok
+    end
+
+    test "answers from the rotation when the store raises" do
+      Application.put_env(:bot_army_fitness, :daily_plan_store, __MODULE__.ExplodingStore)
+
+      response = TodayPlanHandler.handle_request(message())
+
+      assert response["ok"] == true
+      assert is_binary(response["data"]["plan"])
+      assert WorkoutTypes.known?(response["data"]["workout_type"])
+    end
+
+    test "answers from the rotation when the store has nothing for today" do
+      Application.put_env(:bot_army_fitness, :daily_plan_store, __MODULE__.EmptyStore)
+
+      response = TodayPlanHandler.handle_request(message())
+
+      assert response["ok"] == true
+      assert WorkoutTypes.known?(response["data"]["workout_type"])
+    end
+
+    test "prefers a stored plan when the store has one" do
+      Application.put_env(:bot_army_fitness, :daily_plan_store, __MODULE__.StoredStore)
+
+      response = TodayPlanHandler.handle_request(message())
+
+      assert response["data"]["title"] == "cycling"
+      assert response["data"]["duration_minutes"] == 40
+    end
+  end
+
+  defmodule ExplodingStore do
+    @moduledoc false
+    def get_today(_tenant_id, _opts),
+      do: raise(DBConnection.ConnectionError, "connection not available and request was dropped")
+  end
+
+  defmodule EmptyStore do
+    @moduledoc false
+    def get_today(_tenant_id, _opts), do: {:error, :not_found}
+  end
+
+  defmodule StoredStore do
+    @moduledoc false
+    def get_today(_tenant_id, _opts) do
+      {:ok,
+       %BotArmyFitness.Schemas.DailyPlan{
+         tenant_id: "00000000-0000-0000-0000-000000000001",
+         date: Date.utc_today(),
+         type: "cycling",
+         estimated_minutes: 40,
+         plan_json: %{}
+       }}
+    end
+  end
+
+  defp message do
+    %{
+      "tenant_id" => @tenant_id,
+      "user_id" => @user_id,
+      "event" => "fitness.workout.today"
+    }
+  end
+
+  defp restore(key, :error), do: Application.delete_env(:bot_army_fitness, key)
+  defp restore(key, {:ok, value}), do: Application.put_env(:bot_army_fitness, key, value)
+
   defp multiplier("intense"), do: 12
   defp multiplier("moderate"), do: 10
   defp multiplier(_), do: 7

@@ -101,7 +101,8 @@ defmodule BotArmyFitness.NATS.Consumer do
     %{
       subject: "fitness.gear.equipment",
       type: :request_reply,
-      description: "Check off what is around right now (equipment values); the today page narrows to it"
+      description:
+        "Check off what is around right now (equipment values); the today page narrows to it"
     },
     %{
       subject: "fitness.graph.series",
@@ -233,12 +234,20 @@ defmodule BotArmyFitness.NATS.Consumer do
 
       is_request_reply = request_reply_subject?(msg.topic)
 
-      case decode_message(msg.body, msg.topic, is_request_reply) do
-        {:ok, decoded_message} ->
-          route_message(decoded_message, msg)
+      case dispatch_guarded(msg.topic, fn ->
+             case decode_message(msg.body, msg.topic, is_request_reply) do
+               {:ok, decoded_message} ->
+                 route_message(decoded_message, msg)
 
-        {:error, reason} ->
-          Logger.warning("Failed to decode message from #{msg.topic}: #{inspect(reason)}")
+               {:error, reason} ->
+                 Logger.warning("Failed to decode message from #{msg.topic}: #{inspect(reason)}")
+             end
+           end) do
+        :ok ->
+          :ok
+
+        {:crashed, reason} ->
+          answer_with_error(msg, reason)
       end
     end)
 
@@ -297,6 +306,50 @@ defmodule BotArmyFitness.NATS.Consumer do
   end
 
   # Private functions
+
+  # One handler's raise used to terminate this consumer, and this consumer holds every
+  # fitness subscription — so a bad day for one verb took the whole bot off the bus. Catch
+  # it here, name it once, and stay alive.
+  defp dispatch_guarded(subject, fun) do
+    fun.()
+    :ok
+  rescue
+    error ->
+      Logger.error("[Consumer] Handler for #{subject} raised: #{Exception.message(error)}")
+      {:crashed, Exception.message(error)}
+  catch
+    kind, reason ->
+      Logger.error("[Consumer] Handler for #{subject} #{kind}: #{inspect(reason)}")
+      {:crashed, {kind, reason}}
+  end
+
+  # A door that says nothing is indistinguishable from a door that is not there, and the
+  # caller waits out its whole budget to learn neither. A crash is an answer.
+  defp answer_with_error(msg, reason) do
+    with reply_to when is_binary(reply_to) and reply_to != "" <- msg.reply_to,
+         {:ok, conn} <-
+           GenServer.call(BotArmyLibraryRuntime.NATS.Connection, :get_connection, 5_000) do
+      Gnat.pub(
+        conn,
+        reply_to,
+        Jason.encode!(%{
+          "ok" => false,
+          "error" => "internal_error",
+          "subject" => msg.topic,
+          "detail" => inspect(reason)
+        })
+      )
+    else
+      {:error, reason} ->
+        Logger.warning("Could not answer #{msg.topic} with an error: #{inspect(reason)}")
+
+      _no_reply_to ->
+        :ok
+    end
+  rescue
+    error ->
+      Logger.warning("Could not answer #{msg.topic} with an error: #{Exception.message(error)}")
+  end
 
   @doc """
   Route decoded message to appropriate handler based on event type.
