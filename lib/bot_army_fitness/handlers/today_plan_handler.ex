@@ -51,6 +51,13 @@ defmodule BotArmyFitness.Handlers.TodayPlanHandler do
   alias BotArmyFitness.Schemas.DailyPlan
   alias BotArmyFitness.WorkoutTypes
 
+  # How long this door waits for the store before answering without it. The rotation plan
+  # below is a pure function of `(user_id, date)`, so a missing or slow store costs the
+  # caller a *stored* plan, never an answer. `Repo.get_by/3`'s default checkout is 15 s —
+  # longer than any caller's budget. Measured 2026-12-16: while a Postgres pool drained this
+  # was the census's only silent door, saying nothing at all.
+  @store_timeout_ms 2_000
+
   @doc """
   Build the reply for `fitness.workout.today`.
 
@@ -61,18 +68,40 @@ defmodule BotArmyFitness.Handlers.TodayPlanHandler do
   def handle_request(message) do
     %{tenant_id: tenant_id, user_id: user_id} = BotArmyLibraryCore.Tenant.extract_context(message)
 
-    case DailyPlanStore.get_today(tenant_id) do
+    case stored_today(tenant_id) do
       {:ok, plan} ->
         Logger.info("[TodayPlanHandler] Returning stored plan for #{tenant_id}")
         format_stored_plan(plan)
 
-      {:error, :not_found} ->
+      :none ->
         Logger.info("[TodayPlanHandler] Generating plan for #{tenant_id}")
 
         tenant_id
         |> build_plan(user_id, HouseholdDay.today())
         |> format_response()
     end
+  end
+
+  # The only part of this door that can fail is the read. Bound it, rescue it, and answer
+  # from the rotation: a drained pool is a reason to answer differently, never a reason to
+  # say nothing.
+  defp stored_today(tenant_id) do
+    case store_module().get_today(tenant_id, timeout: @store_timeout_ms) do
+      {:ok, plan} -> {:ok, plan}
+      _ -> :none
+    end
+  rescue
+    error ->
+      Logger.warning(
+        "[TodayPlanHandler] Store unavailable, answering from the rotation: " <>
+          Exception.message(error)
+      )
+
+      :none
+  end
+
+  defp store_module do
+    Application.get_env(:bot_army_fitness, :daily_plan_store, DailyPlanStore)
   end
 
   @doc """

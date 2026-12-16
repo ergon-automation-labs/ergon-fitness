@@ -7,10 +7,10 @@ defmodule BotArmyFitness.DailyPlanStore do
   alias BotArmyFitness.Repo
   alias BotArmyFitness.Schemas.DailyPlan
 
-  def get_today(tenant_id) do
+  def get_today(tenant_id, opts \\ []) do
     today = HouseholdDay.today()
 
-    case Repo.get_by(DailyPlan, tenant_id: tenant_id, date: today) do
+    case Repo.get_by(DailyPlan, [tenant_id: tenant_id, date: today], opts) do
       nil -> {:error, :not_found}
       plan -> {:ok, plan}
     end
