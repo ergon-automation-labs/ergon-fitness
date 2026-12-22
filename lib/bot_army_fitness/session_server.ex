@@ -179,7 +179,11 @@ defmodule BotArmyFitness.SessionServer do
       "exercise_type" => "hiit",
       "duration_minutes" => session.minutes,
       "intensity" => "intense",
-      "date" => session.date || Date.to_iso8601(BotArmyFitness.HouseholdDay.today())
+      "date" => session.date || Date.to_iso8601(BotArmyFitness.HouseholdDay.today()),
+      # The two things this session measured that no other writer can. In the title they
+      # were prose; as columns they are the number a next surface can sum.
+      "zone_seconds" => summary["zone_s"] || 0,
+      "score" => summary["score"] || 0
     }
 
     case store().create(payload) do

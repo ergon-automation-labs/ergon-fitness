@@ -28,6 +28,10 @@ defmodule BotArmyFitness.Schemas.Workout do
     field(:intensity, :string, default: "moderate")
     field(:calories, :integer)
     field(:location, :string)
+    # What the session actually measured: how much of it was inside the target window,
+    # and how close it stayed. Carried in the title before there was a column.
+    field(:zone_seconds, :integer, default: 0)
+    field(:score, :integer, default: 0)
     field(:tenant_id, Ecto.UUID)
     field(:user_id, Ecto.UUID)
 
@@ -45,12 +49,17 @@ defmodule BotArmyFitness.Schemas.Workout do
       :intensity,
       :calories,
       :location,
+      :zone_seconds,
+      :score,
       :tenant_id,
       :user_id
     ])
     |> validate_required([:title, :date, :exercise_type, :tenant_id])
     |> validate_number(:duration_minutes, greater_than: 0)
     |> validate_number(:calories, greater_than_or_equal_to: 0)
+    |> validate_number(:zone_seconds, greater_than_or_equal_to: 0)
+    |> validate_number(:score, greater_than_or_equal_to: 0)
+    |> validate_number(:score, less_than_or_equal_to: 100)
     |> validate_inclusion(:intensity, WorkoutTypes.intensities())
     |> validate_inclusion(:exercise_type, WorkoutTypes.values())
   end

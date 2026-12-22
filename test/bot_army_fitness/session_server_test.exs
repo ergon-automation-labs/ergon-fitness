@@ -55,6 +55,11 @@ defmodule BotArmyFitness.SessionServerTest do
       assert payload["exercise_type"] == "hiit"
       assert payload["title"] =~ "EMOM 1"
 
+      # What the session measured and the table now has a column for: the score is a
+      # number other surfaces can sum, not a phrase inside the title.
+      assert payload["zone_seconds"] == finished["zone_s"]
+      assert payload["score"] == finished["score"]
+
       # A second read does not write a second row.
       assert {:ok, %{finished: again}} = SessionServer.state(id, 140)
       assert again["workout_id"] == "w-1"

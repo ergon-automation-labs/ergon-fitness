@@ -62,7 +62,9 @@ defmodule BotArmyFitness.WorkoutStore do
           "exercise_type" => payload["exercise_type"],
           "intensity" => Map.get(payload, "intensity", "moderate"),
           "calories" => Map.get(payload, "calories", 0),
-          "location" => Map.get(payload, "location")
+          "location" => Map.get(payload, "location"),
+          "zone_seconds" => Map.get(payload, "zone_seconds") || 0,
+          "score" => Map.get(payload, "score") || 0
         }
       )
 
@@ -209,6 +211,8 @@ defmodule BotArmyFitness.WorkoutStore do
       "intensity" => workout.intensity,
       "calories" => workout.calories,
       "location" => workout.location,
+      "zone_seconds" => workout.zone_seconds,
+      "score" => workout.score,
       "created_at" => workout.inserted_at |> BotArmyLibraryRuntime.Timestamp.utc_iso8601(),
       "updated_at" => workout.updated_at |> BotArmyLibraryRuntime.Timestamp.utc_iso8601()
     }
