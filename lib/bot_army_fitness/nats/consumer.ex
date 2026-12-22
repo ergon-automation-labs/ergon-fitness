@@ -37,6 +37,9 @@ defmodule BotArmyFitness.NATS.Consumer do
   # mechanism `BotArmyLibraryRuntime.Registry` and `…Intent.VetoListener` use.
   @queue_group "fitness_bot"
 
+  # One reading, for anything that can publish it: {"bpm": 148}.
+  @heart_subject "ops.g2.heart"
+
   @subjects [
     %{subject: "fitness.workout.log", type: :request_reply, description: "Log workout"},
     %{subject: "fitness.workout.list", type: :request_reply, description: "List recent workouts"},
@@ -130,6 +133,21 @@ defmodule BotArmyFitness.NATS.Consumer do
       description: "Log cardio session and track streak"
     },
     %{
+      subject: "fitness.session.start",
+      type: :request_reply,
+      description: "Open a live session: a window, a clock, and the score that follows them"
+    },
+    %{
+      subject: "fitness.session.state",
+      type: :request_reply,
+      description: "Take one reading and answer with the round, the verdict and the score"
+    },
+    %{
+      subject: "fitness.session.finish",
+      type: :request_reply,
+      description: "Leave a session early; the clock is what normally ends one"
+    },
+    %{
       subject: "fitness.workout.plan.generate",
       type: :subscribe,
       description: "Generate today's workout plan via LLM"
@@ -193,6 +211,13 @@ defmodule BotArmyFitness.NATS.Consumer do
 
         subscribe_all(fn subject, opts -> Gnat.sub(conn, self(), subject, opts) end)
 
+        # The strap's own subject. Not in the queue group on purpose: a session is opened
+        # on one node, so a beat must reach both of them -- the node that does not hold
+        # the session simply credits nothing. The bridge subscribes this too, which is
+        # why it stays a plain beat and carries no session id.
+        Gnat.sub(conn, self(), @heart_subject, [])
+        Logger.info("Fitness consumer subscribed to #{@heart_subject} (every node, no group)")
+
         deployment_status =
           Application.get_env(:bot_army_fitness, :deployment_status, "experimental")
 
@@ -225,6 +250,22 @@ defmodule BotArmyFitness.NATS.Consumer do
   @impl true
   def handle_info(:retry_subscribe, state) do
     {:noreply, state, {:continue, :subscribe}}
+  end
+
+  @impl true
+  def handle_info({:msg, %{topic: @heart_subject} = msg}, state) do
+    # A beat is not an event envelope: it carries a number and nothing else, and every
+    # session on this node wants it. Fire-and-forget, because a strap's reading is worth
+    # no reply and a slow reader must not hold up a beat.
+    body = decode_plain(msg.body)
+
+    case body do
+      %{"bpm" => bpm} -> BotArmyFitness.SessionServer.beat_all(bpm)
+      bpm when is_number(bpm) -> BotArmyFitness.SessionServer.beat_all(bpm)
+      _ -> Logger.debug("ops.g2.heart: nothing to credit in #{inspect(body)}")
+    end
+
+    {:noreply, state}
   end
 
   @impl true
@@ -501,6 +542,24 @@ defmodule BotArmyFitness.NATS.Consumer do
             Logger.warning("[CardioHandler] Failed to reply: #{inspect(reason)}")
         end
 
+      "fitness.session.start" ->
+        publish_reply(
+          nats_msg.reply_to,
+          BotArmyFitness.Handlers.SessionHandler.handle_start(message)
+        )
+
+      "fitness.session.state" ->
+        publish_reply(
+          nats_msg.reply_to,
+          BotArmyFitness.Handlers.SessionHandler.handle_state(message)
+        )
+
+      "fitness.session.finish" ->
+        publish_reply(
+          nats_msg.reply_to,
+          BotArmyFitness.Handlers.SessionHandler.handle_finish(message)
+        )
+
       "fitness.workout.plan.generate" ->
         BotArmyFitness.Handlers.DailyPlanGeneratorHandler.handle_generate(message)
 
@@ -682,6 +741,19 @@ defmodule BotArmyFitness.NATS.Consumer do
       Logger.info("Fitness consumer subscribed to #{subject} (queue_group=#{@queue_group})")
     end)
   end
+
+  # A beat arrives as JSON or as a bare number, depending on who published it. Neither is
+  # an error, so both shapes are read rather than one refused.
+  defp decode_plain(body) when is_binary(body) do
+    text = String.trim(body)
+
+    case Jason.decode(text) do
+      {:ok, decoded} -> decoded
+      {:error, _} -> text
+    end
+  end
+
+  defp decode_plain(body), do: body
 
   @doc "The subjects this consumer registers and answers on."
   def subjects, do: @subjects

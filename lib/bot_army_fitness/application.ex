@@ -31,7 +31,14 @@ defmodule BotArmyFitness.Application do
     )
 
     children =
-      [BotArmyFitness.JobBell]
+      [
+        BotArmyFitness.JobBell,
+        # The session registry is a bare key/pid table; the supervisor holds the sessions
+        # themselves. Both start in every environment, including test, for the same reason
+        # JobBell does: they hold no state of their own and a test may want one.
+        {Registry, keys: :unique, name: BotArmyFitness.SessionRegistry},
+        BotArmyFitness.SessionSupervisor
+      ]
       |> maybe_add_repo()
       |> maybe_add_goal_store()
       |> maybe_add_goal_scheduler()

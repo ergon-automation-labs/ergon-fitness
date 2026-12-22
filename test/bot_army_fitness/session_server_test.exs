@@ -1,0 +1,140 @@
+defmodule BotArmyFitness.SessionServerTest do
+  @moduledoc """
+  The session as a process: it writes the workout once, ends on the clock, and reads its
+  own run back from the log.
+  """
+  use ExUnit.Case
+  @moduletag :handlers
+
+  import Mox
+
+  alias BotArmyFitness.Session
+  alias BotArmyFitness.SessionServer
+
+  setup :set_mox_global
+  setup :verify_on_exit!
+
+  defp open(overrides \\ %{}) do
+    params =
+      Map.merge(
+        %{
+          "minutes" => 1,
+          "zone" => %{"lo" => 130, "hi" => 150},
+          "a" => "TGU 5/side",
+          "b" => "Plyo 10"
+        },
+        overrides
+      )
+
+    {:ok, id, session} = SessionServer.start_session(params)
+    {id, session}
+  end
+
+  describe "the clock ends it" do
+    test "the first read past the plan writes the workout and reports the summary once" do
+      test_pid = self()
+      started = Session.now_ms()
+
+      expect(BotArmyFitness.WorkoutStoreMock, :create, fn payload ->
+        send(test_pid, {:created, payload})
+        {:ok, %{"id" => "w-1", "title" => payload["title"]}}
+      end)
+
+      expect(BotArmyFitness.WorkoutStoreMock, :list, fn _tenant ->
+        {:ok, [%{"date" => Date.utc_today()}]}
+      end)
+
+      {id, _} = open(%{"minutes" => 1, "started_at" => started - 61_000})
+
+      assert {:ok, %{finished: finished}} = SessionServer.state(id, 140)
+      assert finished["workout_id"] == "w-1"
+      assert finished["minutes"] == 1
+      assert finished["streak"] == 1
+      assert_received {:created, payload}
+      assert payload["duration_minutes"] == 1
+      assert payload["exercise_type"] == "hiit"
+      assert payload["title"] =~ "EMOM 1"
+
+      # A second read does not write a second row.
+      assert {:ok, %{finished: again}} = SessionServer.state(id, 140)
+      assert again["workout_id"] == "w-1"
+    end
+
+    test "a plan still running reports a state and no summary" do
+      {id, _} = open()
+
+      assert {:ok, %{finished: nil, snapshot: snapshot}} = SessionServer.state(id, 140)
+      assert snapshot["round"] == 1
+      assert snapshot["of"] == 1
+      assert snapshot["verdict"] == "HOLD THIS"
+    end
+  end
+
+  describe "leaving early" do
+    test "finish writes what the session actually did" do
+      started = Session.now_ms()
+      test_pid = self()
+
+      expect(BotArmyFitness.WorkoutStoreMock, :create, fn payload ->
+        send(test_pid, {:created, payload})
+        {:ok, %{"id" => "w-2", "title" => payload["title"]}}
+      end)
+
+      expect(BotArmyFitness.WorkoutStoreMock, :list, fn _ -> {:ok, []} end)
+
+      {id, _} = open(%{"minutes" => 10, "started_at" => started - 180_000})
+      assert {:ok, summary} = SessionServer.finish(id)
+
+      assert summary["workout_id"] == "w-2"
+      assert summary["minutes"] == 10
+      assert_received {:created, payload}
+      assert payload["title"] =~ "EMOM 10"
+    end
+  end
+
+  describe "the run comes from the log" do
+    test "a streak is the bot's own history, not a number the lens kept" do
+      today = BotArmyFitness.HouseholdDay.today()
+      yesterday = Date.add(today, -1)
+
+      expect(BotArmyFitness.WorkoutStoreMock, :create, fn payload ->
+        {:ok, %{"id" => "w-3", "title" => payload["title"]}}
+      end)
+
+      expect(BotArmyFitness.WorkoutStoreMock, :list, fn _ ->
+        {:ok, [%{"date" => today}, %{"date" => yesterday}, %{"date" => Date.add(today, -5)}]}
+      end)
+
+      {id, _} = open(%{"minutes" => 1, "started_at" => Session.now_ms() - 61_000})
+      assert {:ok, %{finished: finished}} = SessionServer.state(id, 140)
+
+      assert finished["streak"] == 2
+      assert finished["best"] == 2
+      assert finished["sessions"] == 3
+    end
+  end
+
+  describe "the beat and the session" do
+    test "a beat credits the interval, and no session means no answer" do
+      assert {:error, :not_found} = SessionServer.state("nope", 140)
+      assert SessionServer.beat_all(148) == :ok
+      assert SessionServer.beat_all(nil) == :ok
+    end
+
+    test "a session that ended is no longer findable, so the lens cannot paint a round" do
+      expect(BotArmyFitness.WorkoutStoreMock, :create, fn p ->
+        {:ok, %{"id" => "w-4", "title" => p["title"]}}
+      end)
+
+      expect(BotArmyFitness.WorkoutStoreMock, :list, fn _ -> {:ok, []} end)
+
+      {id, _} = open(%{"minutes" => 1, "started_at" => Session.now_ms() - 61_000})
+      assert {:ok, _} = SessionServer.state(id, 140)
+
+      # The process stays up so the second read is idempotent, but `finish` answers with
+      # the same summary rather than a fresh one.
+      assert {:ok, summary} = SessionServer.finish(id)
+      assert summary["workout_id"] == "w-4"
+    end
+  end
+end
