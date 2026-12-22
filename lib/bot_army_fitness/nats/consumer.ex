@@ -148,6 +148,23 @@ defmodule BotArmyFitness.NATS.Consumer do
       description: "Leave a session early; the clock is what normally ends one"
     },
     %{
+      subject: "fitness.lens.greeting",
+      type: :request_reply,
+      description:
+        "Whether the glasses have greeted her today, and the day they last did - the welcome is owed once a day, and the log of it is the bot's"
+    },
+    %{
+      subject: "fitness.lens.greeted",
+      type: :request_reply,
+      description: "Record that the glasses said good morning, and on which pane build"
+    },
+    %{
+      subject: "fitness.lens.ungreeted",
+      type: :request_reply,
+      description:
+        "Take today's greeting back so the next look is greeted again (the operator's re-arm, not a lens gesture)"
+    },
+    %{
       subject: "fitness.workout.plan.generate",
       type: :subscribe,
       description: "Generate today's workout plan via LLM"
@@ -520,6 +537,24 @@ defmodule BotArmyFitness.NATS.Consumer do
         publish_reply(
           nats_msg.reply_to,
           BotArmyFitness.Handlers.CoachLastHandler.handle_last(message)
+        )
+
+      "fitness.lens.greeting" ->
+        publish_reply(
+          nats_msg.reply_to,
+          BotArmyFitness.Handlers.LensGreetingHandler.handle_greeting(message)
+        )
+
+      "fitness.lens.greeted" ->
+        publish_reply(
+          nats_msg.reply_to,
+          BotArmyFitness.Handlers.LensGreetingHandler.handle_greeted(message)
+        )
+
+      "fitness.lens.ungreeted" ->
+        publish_reply(
+          nats_msg.reply_to,
+          BotArmyFitness.Handlers.LensGreetingHandler.handle_ungreeted(message)
         )
 
       "fitness.coach.chat" ->
