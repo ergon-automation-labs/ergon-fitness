@@ -138,8 +138,16 @@ defmodule BotArmyFitness.Session do
   defp start_ms(n) when is_integer(n), do: {:ok, n}
   defp start_ms(_), do: {:ok, now_ms()}
 
-  @doc false
-  def new_id, do: :crypto.strong_rand_bytes(4) |> Base.encode16(case: :lower)
+  @doc """
+  A session id.
+
+  A UUID and not the eight-character token this used to mint: `hr_beats.session_id` is a
+  `uuid` column, so every beat from a short id was refused by the store -- and refused at
+  `:debug`, which is why a session could open, score 98 and keep nothing, twice, before
+  anyone noticed. An id a key column cannot hold is not an id. `Ecto.UUID.cast/1` in
+  `session_test.exs` is the assertion that keeps this true.
+  """
+  def new_id, do: Ecto.UUID.generate()
 
   @doc "Epoch milliseconds. The one clock every surface agrees on."
   def now_ms, do: System.system_time(:millisecond)

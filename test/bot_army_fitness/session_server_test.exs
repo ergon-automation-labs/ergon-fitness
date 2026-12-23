@@ -131,7 +131,10 @@ defmodule BotArmyFitness.SessionServerTest do
       # the tick would keep a row for every look the lens took and inflate `zone_seconds`
       # by however often a page refreshed. Only the beat door writes.
       Application.put_env(:bot_army_fitness, :hr_store, BotArmyFitness.HrStoreMock)
-      on_exit(fn -> Application.put_env(:bot_army_fitness, :hr_store, BotArmyFitness.HrStore.Null) end)
+
+      on_exit(fn ->
+        Application.put_env(:bot_army_fitness, :hr_store, BotArmyFitness.HrStore.Null)
+      end)
 
       # Collected rather than asserted per call: `beat_all` reaches every session on the
       # node, including ones a previous test left open, so the filter is the session id.
@@ -172,6 +175,43 @@ defmodule BotArmyFitness.SessionServerTest do
       assert {:ok, summary} = SessionServer.finish(id)
       # Forty seconds from the beats, not from the one poll that happened to land in the window.
       assert summary["zone_s"] == 40
+    end
+
+    test "a store that refuses the beat says so once, and the session goes on" do
+      # A beat the store will not keep is not a reason to end the workout -- but it was
+      # silent for two sessions on 2026-12-22, at `:debug`, which is how a whole feature
+      # stayed invisible. Once per session, at a level somebody reads.
+      import ExUnit.CaptureLog
+
+      Application.put_env(:bot_army_fitness, :hr_store, BotArmyFitness.HrStoreMock)
+
+      on_exit(fn ->
+        Application.put_env(:bot_army_fitness, :hr_store, BotArmyFitness.HrStore.Null)
+      end)
+
+      stub(BotArmyFitness.HrStoreMock, :append, fn _beat -> {:error, :series_error} end)
+
+      {id, _} = open(%{"minutes" => 10, "started_at" => Session.now_ms()})
+
+      log =
+        capture_log(fn ->
+          SessionServer.beat_all(140)
+          SessionServer.beat_all(141)
+          # A cast is fire-and-forget, so the log has not been written when `beat_all`
+          # returns. The poll is a call to the same process: when it answers, both beats
+          # have been handled.
+          _ = SessionServer.state(id, 140)
+        end)
+
+      mine = log |> String.split("\n") |> Enum.filter(&String.contains?(&1, id))
+      assert length(mine) == 1
+      assert hd(mine) =~ "beats are not being kept"
+      assert hd(mine) =~ "series_error"
+
+      # The session is still a session: the beat still counts toward the interval.
+      assert {:ok, %{snapshot: snapshot}} = SessionServer.state(id, 140)
+      assert snapshot["session_id"] == id
+      refute snapshot["done"]
     end
 
     test "a session that ended is no longer findable, so the lens cannot paint a round" do

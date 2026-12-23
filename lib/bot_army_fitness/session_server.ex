@@ -108,7 +108,7 @@ defmodule BotArmyFitness.SessionServer do
       "Fitness session #{session.id} opened: #{session.minutes} min, zone #{session.lo}-#{session.hi}"
     )
 
-    {:ok, %{session: session, logged: nil}}
+    {:ok, %{session: session, logged: nil, beat_error: nil}}
   end
 
   @impl true
@@ -132,8 +132,8 @@ defmodule BotArmyFitness.SessionServer do
 
   @impl true
   def handle_cast({:beat, bpm, now}, state) do
-    keep(state, bpm, now)
-    {:noreply, tick(state, bpm, now)}
+    state = state |> keep(bpm, now) |> tick(bpm, now)
+    {:noreply, state}
   end
 
   # A beat is kept; a poll is not. `fitness.session.state` also carries a bpm, and appending
@@ -141,30 +141,40 @@ defmodule BotArmyFitness.SessionServer do
   # seconds and a `zone_seconds` inflated by however often a page happened to refresh. The
   # strap notifies once a second whether or not anybody is looking, so only the beat door
   # writes: "the wearer is the sensor, and a poll is only a look at it".
-  defp keep(%{logged: logged}, _bpm, _now) when logged != nil, do: :ok
+  defp keep(%{logged: logged} = state, _bpm, _now) when logged != nil, do: state
 
   defp keep(state, bpm, now) do
-    case HrStore.beat(state.session.id, state.session.tenant_id, bpm,
+    case HrStore.beat(state.session.id, tenant(state), bpm,
            at: DateTime.from_unix!(now, :millisecond)
          ) do
-      {:ok, beat} ->
-        case HrStore.impl().append(beat) do
-          :ok ->
-            :ok
-
-          {:error, :not_running} ->
-            :ok
-
-          {:error, why} ->
-            Logger.debug("Fitness session #{state.session.id}: beat not kept (#{inspect(why)})")
-        end
-
-      {:error, why} ->
-        Logger.debug("Fitness session #{state.session.id}: not a beat (#{inspect(why)})")
+      {:ok, beat} -> kept(state, HrStore.impl().append(beat))
+      {:error, why} -> beat_error(state, why)
     end
-
-    :ok
   end
+
+  defp kept(state, :ok), do: state
+  defp kept(state, {:error, :not_running}), do: state
+  defp kept(state, {:error, why}), do: beat_error(state, why)
+
+  # Warn on the first failure of a session and then hold the reason without repeating it.
+  # A beat arrives once a second; a warning a second would bury the log that is the only
+  # place this failure can be seen. The failure itself is not fatal -- the workout is the
+  # claim and the beats are the evidence -- so the session goes on and `zone_seconds/3`
+  # answers from memory; what must not happen is that nobody finds out.
+  defp beat_error(%{beat_error: nil} = state, why) do
+    Logger.warning(
+      "Fitness session #{state.session.id}: beats are not being kept (#{inspect(why)})"
+    )
+
+    %{state | beat_error: why}
+  end
+
+  defp beat_error(state, why), do: %{state | beat_error: why}
+
+  # The beats' tenant, resolved the same way the workout's is: a session opened without one
+  # still files its evidence under the default tenant rather than under no tenant at all,
+  # which is a row the `(tenant_id, at)` index can never answer for.
+  defp tenant(state), do: state.session.tenant_id || default_tenant()
 
   defp tick(%{logged: logged} = state, _bpm, _now) when logged != nil, do: state
 

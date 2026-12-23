@@ -45,6 +45,17 @@ defmodule BotArmyFitness.SessionTest do
       assert s.lo == 120.0
       assert s.hi == 140.0
     end
+
+    test "mints an id the beat table's key column can hold" do
+      # The defect this pins, measured 2026-12-22: `hr_beats.session_id` is a `uuid`, and
+      # the id was four random bytes -- `03d7984a`. Every `insert_all` raised, the rescue
+      # logged it at `:debug`, and a one-minute session wrote a score of 98 while keeping
+      # zero beats. An id is only an id if the column that names it can take it.
+      id = Session.new_id()
+
+      assert {:ok, id} == Ecto.UUID.cast(id)
+      assert String.contains?(id, "-")
+    end
   end
 
   describe "closeness/2 -- the thing the score is made of" do
