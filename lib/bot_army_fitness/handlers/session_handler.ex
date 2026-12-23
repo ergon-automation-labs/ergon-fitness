@@ -2,7 +2,9 @@ defmodule BotArmyFitness.Handlers.SessionHandler do
   @moduledoc """
   The live session, as three verbs:
 
-    * `fitness.session.start` -- open one. Needs `minutes` and a `zone`.
+    * `fitness.session.start` -- open one. `minutes` and `zone` are optional: what is not
+      given is proposed from the last plan, then from the band your last session sat in,
+      and the answer says which. A START key that refuses is a dead key.
     * `fitness.session.state` -- take one reading and answer with the state. The tick.
     * `fitness.session.finish` -- leave early. The clock is the usual door.
 
@@ -15,12 +17,13 @@ defmodule BotArmyFitness.Handlers.SessionHandler do
   """
 
   alias BotArmyFitness.Session
+  alias BotArmyFitness.SessionProposal
   alias BotArmyFitness.SessionServer
   alias BotArmyLibraryRuntime.NATS.Reply
   alias BotArmyLibraryRuntime.NATS.Requirements
 
   @requires %{
-    "fitness.session.start" => ["minutes", "zone"],
+    "fitness.session.start" => [],
     "fitness.session.state" => ["session_id"],
     "fitness.session.finish" => ["session_id"]
   }
@@ -32,27 +35,24 @@ defmodule BotArmyFitness.Handlers.SessionHandler do
   def handle_start(message) do
     body = payload(message)
 
-    case Requirements.missing(body, required_fields("fitness.session.start")) do
-      [] ->
-        case SessionServer.start_session(body) do
-          {:ok, id, session} ->
-            Reply.ok(%{
+    {:ok, params, provenance} = SessionProposal.fill(body, tenant_id: tenant_id(body))
+
+    case SessionServer.start_session(params) do
+      {:ok, id, session} ->
+        Reply.ok(
+          Map.merge(
+            %{
               "session_id" => id,
               "minutes" => session.minutes,
               "zone" => %{"lo" => session.lo, "hi" => session.hi},
               "started_at" => session.started_at
-            })
-
-          {:error, text} ->
-            Reply.error(text, :validation_error)
-        end
-
-      missing ->
-        Requirements.refuse(
-          "fitness.session.start",
-          required_fields("fitness.session.start"),
-          missing
+            },
+            provenance
+          )
         )
+
+      {:error, text} ->
+        Reply.error(text, :validation_error)
     end
   end
 
@@ -102,6 +102,12 @@ defmodule BotArmyFitness.Handlers.SessionHandler do
   # The consumer is reached two ways: as a decoded envelope (fields under "payload") and
   # as a plain request/reply body (fields at the top level). Accept both.
   defp payload(message), do: message["payload"] || message
+
+  # The plan a session can repeat belongs to a household, and the door is the place that
+  # knows which one it is talking to.
+  defp tenant_id(body) do
+    body["tenant_id"] || BotArmyLibraryCore.Tenant.default_tenant_id()
+  end
 
   defp bpm_of(body) do
     case body["bpm"] do

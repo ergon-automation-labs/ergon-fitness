@@ -32,6 +32,10 @@ defmodule BotArmyFitness.Schemas.Workout do
     # and how close it stayed. Carried in the title before there was a column.
     field(:zone_seconds, :integer, default: 0)
     field(:score, :integer, default: 0)
+    # The plan the session actually ran: length, window, steps. `nil` for a row written
+    # before the column existed, and for a workout logged by hand with no session behind
+    # it -- which is not the same thing as "a plan with nothing in it".
+    field(:plan, :map)
     field(:tenant_id, Ecto.UUID)
     field(:user_id, Ecto.UUID)
 
@@ -51,6 +55,7 @@ defmodule BotArmyFitness.Schemas.Workout do
       :location,
       :zone_seconds,
       :score,
+      :plan,
       :tenant_id,
       :user_id
     ])

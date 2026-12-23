@@ -263,4 +263,100 @@ defmodule BotArmyFitness.SessionTest do
       assert summary["title"] =~ "score 60"
     end
   end
+
+  describe "a routine with steps" do
+    @steps [
+      %{"name" => "TGU 5/side", "seconds" => 60},
+      %{"name" => "rest", "seconds" => 30}
+    ]
+
+    defp circuit(overrides \\ %{}) do
+      session(Map.merge(%{"minutes" => 5, "zone" => %{"lo" => 130, "hi" => 150}, "steps" => @steps}, overrides))
+    end
+
+    test "the block you are in comes from the clock, not from a page's idea of it" do
+      s = circuit()
+
+      assert Session.step(s, @t0)["step"] == 1
+      assert Session.step(s, @t0)["left_s"] == 60
+      assert Session.step(s, @t0 + 45_000)["left_s"] == 15
+      assert Session.step(s, @t0 + 60_000)["step"] == 2
+      assert Session.step(s, @t0 + 60_000)["left_s"] == 30
+      # The cycle wraps: 60 + 30 is one pass of the routine.
+      assert Session.step(s, @t0 + 90_000)["step"] == 1
+      assert Session.step(s, @t0 + 90_000)["left_s"] == 60
+    end
+
+    test "a round is a pass of the cycle, so a 90-second routine has 90-second rounds" do
+      s = circuit()
+
+      assert Session.rounds(s) == 3
+      assert Session.round(s, @t0) == 1
+      assert Session.round(s, @t0 + 90_000) == 2
+      assert Session.round(s, @t0 + 5 * 60_000) == 3
+    end
+
+    test "the tick names the step and the one after it" do
+      s = circuit()
+      snap = Session.snapshot(s, @t0 + 61_000, 140)
+
+      assert snap["movement"] == "rest"
+      assert snap["next"] == "TGU 5/side"
+      assert snap["step"] == 2
+      assert snap["of_steps"] == 2
+      assert snap["of"] == 3
+    end
+
+    test "the EMOM keeps its own shape: two blocks, a minute each" do
+      snap = Session.snapshot(session(), @t0 + 61_000, 140)
+
+      assert snap["round"] == 2
+      assert snap["step"] == 2
+      assert snap["of_steps"] == 2
+      assert snap["left_s"] == 59
+      assert snap["movement"] == "Plyo 10"
+    end
+
+    test "a routine titles itself as one" do
+      summary = Session.summary(circuit(), @t0 + 60_000)
+
+      assert summary["title"] =~ "Circuit 5"
+    end
+
+    test "the plan round-trips through the log" do
+      plan = Session.plan(circuit())
+      assert plan["minutes"] == 5
+      assert plan["zone"] == %{"lo" => 130, "hi" => 150}
+      assert plan["steps"] == @steps
+
+      {:ok, again} = Session.new(plan)
+      assert Session.plan(again) == plan
+      assert again.steps == @steps
+    end
+
+    test "an EMOM's plan has no steps key at all" do
+      plan = Session.plan(session())
+
+      refute Map.has_key?(plan, "steps")
+      {:ok, again} = Session.new(plan)
+      assert again.steps == nil
+    end
+
+    test "a step that cannot be run is refused, not guessed" do
+      # A routine half-understood ticks a person through the wrong movements.
+      assert {:error, "step 1 needs a name"} = Session.new(%{"minutes" => 5, "zone" => %{"lo" => 130, "hi" => 150}, "steps" => [%{"seconds" => 30}]})
+      assert {:error, "step 1 needs a length in seconds"} = Session.new(%{"minutes" => 5, "zone" => %{"lo" => 130, "hi" => 150}, "steps" => [%{"name" => "row"}]})
+      assert {:error, "step 1 is longer than 5 minutes"} = Session.new(%{"minutes" => 5, "zone" => %{"lo" => 130, "hi" => 150}, "steps" => [%{"name" => "row", "seconds" => 301}]})
+      assert {:error, "steps must be a list, not 5"} = Session.new(%{"minutes" => 5, "zone" => %{"lo" => 130, "hi" => 150}, "steps" => 5})
+      assert {:error, "a routine is at most 12 steps"} =
+               Session.new(%{"minutes" => 5, "zone" => %{"lo" => 130, "hi" => 150}, "steps" => List.duplicate(%{"name" => "row", "seconds" => 30}, 13)})
+    end
+
+    test "an empty list of steps is an EMOM, not a routine with nothing in it" do
+      {:ok, s} = Session.new(%{"minutes" => 5, "zone" => %{"lo" => 130, "hi" => 150}, "steps" => []})
+
+      assert s.steps == nil
+      assert Session.step(s, @t0)["of_steps"] == 2
+    end
+  end
 end

@@ -207,9 +207,12 @@ defmodule BotArmyFitness.SessionServer do
         {:ok, workout_id} ->
           attach(session, workout_id)
 
+          log = history(session)
+
           summary
           |> Map.put("workout_id", workout_id)
-          |> Map.merge(run(session))
+          |> Map.merge(run(log))
+          |> Map.merge(compare(log, session, summary, workout_id))
 
         {:error, message} ->
           Logger.warning("Fitness session #{session.id} did not write its workout: #{message}")
@@ -271,7 +274,11 @@ defmodule BotArmyFitness.SessionServer do
       # The two things this session measured that no other writer can. In the title they
       # were prose; as columns they are the number a next surface can sum.
       "zone_seconds" => summary["zone_s"] || 0,
-      "score" => summary["score"] || 0
+      "score" => summary["score"] || 0,
+      # The window this was counted against and the blocks it ran. Without them the row
+      # says "60 seconds at target" and nobody -- not the next session, not a surface --
+      # can ask "same as last time?" without inventing what "same" meant.
+      "plan" => Session.plan(session)
     }
 
     case store().create(payload) do
@@ -285,26 +292,73 @@ defmodule BotArmyFitness.SessionServer do
 
   # The run is read back from the log -- never incremented here. A counter we add to
   # ourselves is exactly the thing that disagrees with a session logged from Discord.
-  defp run(session) do
+  #
+  # One read serves both answers: the streak and "how did that compare" are two questions
+  # about the same rows, and a second query could answer the second one about a log that
+  # has moved on.
+  defp history(session) do
     tenant_id = session.tenant_id || default_tenant()
-    today = BotArmyFitness.HouseholdDay.today()
 
     case store().list(tenant_id) do
-      {:ok, workouts} ->
-        dates = Enum.map(workouts, & &1["date"])
-
-        %{
-          "streak" => Session.current_run(dates, today),
-          "best" => Session.longest_run(dates),
-          "sessions" => length(workouts)
-        }
-
-      {:error, _} ->
-        %{}
+      {:ok, workouts} -> workouts
+      {:error, _} -> nil
     end
   rescue
-    _ -> %{}
+    _ -> nil
   end
+
+  defp run(nil), do: %{}
+
+  defp run(workouts) do
+    dates = Enum.map(workouts, & &1["date"])
+
+    %{
+      "streak" => Session.current_run(dates, BotArmyFitness.HouseholdDay.today()),
+      "best" => Session.longest_run(dates),
+      "sessions" => length(workouts)
+    }
+  end
+
+  # "How did that compare?" is the question the next session answers by existing. The
+  # comparison is like for like only: the same length, and -- when both rows kept a plan --
+  # the same window. Anything looser would compare a 10-minute EMOM to a 30-minute walk and
+  # call the difference progress.
+  defp compare(_workouts, _session, _summary, nil), do: %{}
+
+  defp compare(workouts, session, summary, workout_id) do
+    case previous(workouts || [], session, workout_id) do
+      nil ->
+        %{}
+
+      prev ->
+        %{
+          "compare" => %{
+            "date" => prev["date"],
+            "score" => prev["score"],
+            "zone_s" => prev["zone_seconds"],
+            "score_delta" => (summary["score"] || 0) - (prev["score"] || 0),
+            "zone_s_delta" => (summary["zone_s"] || 0) - (prev["zone_seconds"] || 0)
+          }
+        }
+    end
+  end
+
+  defp previous(workouts, session, workout_id) do
+    workouts
+    |> Enum.reject(&(&1["id"] == workout_id))
+    |> Enum.filter(fn row ->
+      row["duration_minutes"] == session.minutes and same_window?(row["plan"], session)
+    end)
+    |> Enum.sort_by(&(&1["created_at"] || ""), :desc)
+    |> List.first()
+  end
+
+  defp same_window?(%{"zone" => %{"lo" => lo, "hi" => hi}}, session),
+    do: lo == session.lo and hi == session.hi
+
+  # A row with no plan cannot be shown to have run the same window, and guessing that it
+  # did is how a comparison becomes a compliment.
+  defp same_window?(_plan, _session), do: false
 
   defp store,
     do: Application.get_env(:bot_army_fitness, :workout_store, BotArmyFitness.WorkoutStore)

@@ -27,13 +27,29 @@ defmodule BotArmyFitness.Handlers.SessionHandlerTest do
       assert data["session_id"]
       assert data["zone"] == %{"lo" => 130, "hi" => 150}
       assert data["minutes"] == 5
+      assert data["zone_source"] == "given"
+      assert data["minutes_source"] == "given"
     end
 
-    test "refuses a body with no window, and names the field" do
-      assert %{"ok" => false, "code" => "missing_fields", "missing" => missing} =
-               decode(SessionHandler.handle_start(%{"minutes" => 5}))
+    test "a body with no window starts on a proposed one, and says where it came from" do
+      # The TRAIN card carries the minutes and nothing else. A door that refused it made
+      # the one action on the screen a dead key.
+      assert %{"ok" => true, "data" => data} = decode(SessionHandler.handle_start(%{"minutes" => 10}))
 
-      assert missing == ["zone"]
+      assert data["zone"]["hi"] > data["zone"]["lo"]
+      assert data["zone_source"] in ["last_plan", "observed", "default"]
+      assert data["minutes"] == 10
+      assert data["minutes_source"] == "given"
+      assert Map.has_key?(data, "last")
+      assert Map.has_key?(data, "observed")
+    end
+
+    test "a body with nothing at all still starts, and none of it is claimed as yours" do
+      assert %{"ok" => true, "data" => data} = decode(SessionHandler.handle_start(%{}))
+
+      assert data["minutes"] > 0
+      assert data["minutes_source"] in ["last_plan", "default"]
+      assert data["zone_source"] in ["last_plan", "observed", "default"]
     end
 
     test "refuses an inverted window in a sentence a page can show" do
@@ -94,7 +110,8 @@ defmodule BotArmyFitness.Handlers.SessionHandlerTest do
 
   describe "the fields each verb declares" do
     test "are the fields the refusals name, so the door and the answer cannot drift" do
-      assert SessionHandler.required_fields("fitness.session.start") == ["minutes", "zone"]
+      # Nothing: an empty body is a session on a proposed plan, not a refusal.
+      assert SessionHandler.required_fields("fitness.session.start") == []
       assert SessionHandler.required_fields("fitness.session.state") == ["session_id"]
       assert SessionHandler.required_fields("fitness.session.finish") == ["session_id"]
     end

@@ -44,6 +44,12 @@ defmodule BotArmyFitness.Session do
   @doc false
   def max_gap_seconds, do: div(@max_gap_ms, 1_000)
 
+  # A routine is a cycle of blocks, not a list of everything you will do. Twelve steps is
+  # already more than a person can hold in their head, which is the only reason this
+  # surface exists; a block longer than five minutes is a workout, not a step.
+  @max_steps 12
+  @max_step_seconds 300
+
   # The score reaches zero where the strip on the lens stops drawing: the same 20 bpm
   # margin the gauge scales to, so the picture and the number cannot disagree.
   @reach 20
@@ -61,6 +67,7 @@ defmodule BotArmyFitness.Session do
     :hi,
     :minutes,
     :started_at,
+    :steps,
     :a,
     :b,
     :title,
@@ -94,6 +101,7 @@ defmodule BotArmyFitness.Session do
   def new(params) when is_map(params) do
     with {:ok, minutes} <- pos_int(field(params, :minutes)),
          {:ok, {lo, hi}} <- zone(field(params, :zone)),
+         {:ok, steps} <- steps(field(params, :steps)),
          {:ok, started_at} <- start_ms(field(params, :started_at)) do
       {:ok,
        %__MODULE__{
@@ -102,6 +110,7 @@ defmodule BotArmyFitness.Session do
          hi: hi,
          minutes: minutes,
          started_at: started_at,
+         steps: steps,
          a: field(params, :a),
          b: field(params, :b),
          title: field(params, :title),
@@ -113,6 +122,49 @@ defmodule BotArmyFitness.Session do
   end
 
   def new(_), do: {:error, "a session needs minutes and a zone"}
+
+  # A routine is a cycle of timed blocks. `reps` and `load` ride along as labels, because
+  # the clock is the only thing this bot can hold a person to; a step whose length is
+  # decided by counting reps would need a verb to advance it, which is a different
+  # session (one the wearer drives), not this one.
+  defp steps(nil), do: {:ok, nil}
+  defp steps([]), do: {:ok, nil}
+  defp steps([_ | _] = list), do: steps(Enum.with_index(list), [])
+
+  # Anything else is refused rather than guessed: a routine the bot half-understood would
+  # tick a person through the wrong movements.
+  defp steps(other), do: {:error, "steps must be a list, not #{inspect(other)}"}
+
+  defp steps([], acc) do
+    if length(acc) > @max_steps do
+      {:error, "a routine is at most #{@max_steps} steps"}
+    else
+      {:ok, Enum.reverse(acc)}
+    end
+  end
+
+  defp steps([{step, i} | rest], acc) when is_map(step) do
+    name = Map.get(step, "name") || Map.get(step, :name)
+    seconds = Map.get(step, "seconds") || Map.get(step, :seconds) || Map.get(step, "s")
+
+    if not is_binary(name) or String.trim(name) == "" do
+      {:error, "step #{i + 1} needs a name"}
+    else
+      case pos_int(seconds) do
+        {:ok, seconds} when seconds <= @max_step_seconds ->
+          steps(rest, [%{"name" => String.trim(name), "seconds" => seconds} | acc])
+
+        {:ok, _} ->
+          {:error, "step #{i + 1} is longer than #{div(@max_step_seconds, 60)} minutes"}
+
+        {:error, _} ->
+          {:error, "step #{i + 1} needs a length in seconds"}
+      end
+    end
+  end
+
+  defp steps([{step, i} | _rest], _acc),
+    do: {:error, "step #{i + 1} must be a map, not #{inspect(step)}"}
 
   defp zone(%{"lo" => lo, "hi" => hi}), do: zone([lo, hi])
   defp zone(%{lo: lo, hi: hi}), do: zone([lo, hi])
@@ -165,11 +217,83 @@ defmodule BotArmyFitness.Session do
 
   def elapsed_ms(%__MODULE__{started_at: started}, now), do: max(0, now - started)
 
-  @doc "Which round of the plan this is, 1-based, capped at the last one."
+  @doc """
+  Which round of the plan this is, 1-based, capped at the last one.
+
+  A round is a minute of an EMOM and one pass of the cycle when the plan has steps, so
+  a 90-second circuit reports round 3 rather than a minute number nothing in it lines up
+  with.
+  """
+  def round(%__MODULE__{steps: steps} = s, now) when is_list(steps),
+    do: min(rounds(s), div(elapsed_ms(s, now), cycle_ms(steps)) + 1)
+
   def round(%__MODULE__{} = s, now), do: min(s.minutes, div(elapsed_ms(s, now), 60_000) + 1)
 
-  @doc "Seconds left in this round."
-  def left_s(%__MODULE__{} = s, now), do: 60 - rem(div(elapsed_ms(s, now), 1_000), 60)
+  @doc "How many rounds the plan holds: the minutes, or how many full cycles fit in them."
+  def rounds(%__MODULE__{steps: steps} = s) when is_list(steps),
+    do: max(1, div(s.minutes * 60_000, cycle_ms(steps)))
+
+  def rounds(%__MODULE__{} = s), do: s.minutes
+
+  @doc "Seconds left in this round's current block -- the step, or the minute."
+  def left_s(%__MODULE__{} = s, now), do: step(s, now)["left_s"]
+
+  @doc """
+  Which block you are in: `step`, `of_steps`, its `name`, the `next` one, and `left_s`.
+
+  Without steps this is the EMOM the plan has always been -- two movements, a minute each,
+  alternating. With steps it is the cycle they describe. One function, because a surface
+  that asks "what am I doing" must not have to know which kind of plan it is holding.
+  """
+  def step(%__MODULE__{steps: steps} = s, now) when is_list(steps) do
+    into = rem(div(elapsed_ms(s, now), 1_000), cycle_s(steps))
+    {index, left} = position(steps, into)
+    current = Enum.at(steps, index)
+    next = Enum.at(steps, rem(index + 1, length(steps)))
+
+    %{
+      "step" => index + 1,
+      "of_steps" => length(steps),
+      "name" => current["name"],
+      "next" => next["name"],
+      "left_s" => left
+    }
+  end
+
+  def step(%__MODULE__{} = s, now) do
+    r = round(s, now)
+
+    %{
+      "step" => rem(r - 1, 2) + 1,
+      "of_steps" => 2,
+      "name" => movement(s.a, s.b, r),
+      "next" => movement(s.a, s.b, r + 1),
+      "left_s" => 60 - rem(div(elapsed_ms(s, now), 1_000), 60)
+    }
+  end
+
+  defp position(steps, into) do
+    steps
+    |> Enum.reduce_while({0, 0}, fn %{"seconds" => seconds}, {index, at} ->
+      if into < at + seconds do
+        {:halt, {index, at + seconds - into}}
+      else
+        {:cont, {index + 1, at + seconds}}
+      end
+    end)
+  end
+
+  defp cycle_s(steps), do: steps |> Enum.map(& &1["seconds"]) |> Enum.sum()
+  defp cycle_ms(steps), do: cycle_s(steps) * 1_000
+
+  @doc """
+  The plan, as the log keeps it: length, window, steps. `steps` is absent for an EMOM
+  rather than an empty list, so "no steps" and "steps that do nothing" stay different.
+  """
+  def plan(%__MODULE__{} = s) do
+    plan = %{"minutes" => s.minutes, "zone" => %{"lo" => s.lo, "hi" => s.hi}}
+    if s.steps, do: Map.put(plan, "steps", s.steps), else: plan
+  end
 
   @doc "The plan is over. The clock ends a session; nothing else does."
   def done?(%__MODULE__{} = s, now), do: elapsed_ms(s, now) >= s.minutes * 60_000
@@ -342,16 +466,20 @@ defmodule BotArmyFitness.Session do
   log on.
   """
   def snapshot(%__MODULE__{} = s, now, bpm) do
+    here = step(s, now)
+
     %{
       "session_id" => s.id,
       "minutes" => s.minutes,
       "zone" => %{"lo" => s.lo, "hi" => s.hi},
       "round" => round(s, now),
-      "of" => s.minutes,
-      "left_s" => left_s(s, now),
+      "of" => rounds(s),
+      "step" => here["step"],
+      "of_steps" => here["of_steps"],
+      "left_s" => here["left_s"],
       "chain" => chain(s, now),
-      "movement" => movement(s.a, s.b, round(s, now)),
-      "next" => movement(s.a, s.b, round(s, now) + 1),
+      "movement" => here["name"],
+      "next" => here["next"],
       "bpm" => bpm,
       "closeness" => closeness(s, bpm),
       "verdict" => top_line(s, now, bpm),
@@ -388,7 +516,7 @@ defmodule BotArmyFitness.Session do
       "score" => score,
       "elapsed_s" => div(elapsed_ms(s, now), 1_000),
       "title" => title(s, zone_min, score),
-      "movement" => movement(s.a, s.b, round(s, now))
+      "movement" => step(s, now)["name"]
     }
   end
 
@@ -400,8 +528,13 @@ defmodule BotArmyFitness.Session do
       |> Enum.reject(&is_nil/1)
       |> Enum.join(", ")
 
-    "EMOM #{s.minutes} (#{details})"
+    "#{kind(s)} #{s.minutes} (#{details})"
   end
+
+  # A routine of steps is a circuit; the two-movement plan keeps the name it has had since
+  # the first session, because the log is read by humans who search for it.
+  defp kind(%__MODULE__{steps: steps}) when is_list(steps), do: "Circuit"
+  defp kind(%__MODULE__{}), do: "EMOM"
 
   # ----------------------------------------------------------------------------
   # the run: derived from the log, never counted by hand

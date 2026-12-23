@@ -64,7 +64,8 @@ defmodule BotArmyFitness.WorkoutStore do
           "calories" => Map.get(payload, "calories", 0),
           "location" => Map.get(payload, "location"),
           "zone_seconds" => Map.get(payload, "zone_seconds") || 0,
-          "score" => Map.get(payload, "score") || 0
+          "score" => Map.get(payload, "score") || 0,
+          "plan" => Map.get(payload, "plan")
         }
       )
 
@@ -213,6 +214,9 @@ defmodule BotArmyFitness.WorkoutStore do
       "location" => workout.location,
       "zone_seconds" => workout.zone_seconds,
       "score" => workout.score,
+      # The window and the steps this workout was measured against. `nil` on a row that
+      # predates the column: a reader that needs a window must say so, not invent one.
+      "plan" => workout.plan,
       "created_at" => workout.inserted_at |> BotArmyLibraryRuntime.Timestamp.utc_iso8601(),
       "updated_at" => workout.updated_at |> BotArmyLibraryRuntime.Timestamp.utc_iso8601()
     }

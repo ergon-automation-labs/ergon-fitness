@@ -230,4 +230,128 @@ defmodule BotArmyFitness.SessionServerTest do
       assert summary["workout_id"] == "w-4"
     end
   end
+
+  describe "the plan it ran" do
+    test "is kept on the row, so the next session can repeat it exactly" do
+      test_pid = self()
+
+      expect(BotArmyFitness.WorkoutStoreMock, :create, fn payload ->
+        send(test_pid, {:created, payload})
+        {:ok, %{"id" => "w-p", "title" => payload["title"]}}
+      end)
+
+      expect(BotArmyFitness.WorkoutStoreMock, :list, fn _ -> {:ok, []} end)
+
+      {id, _} = open(%{"minutes" => 1, "started_at" => Session.now_ms() - 61_000})
+      assert {:ok, _} = SessionServer.state(id, 140)
+
+      assert_received {:created, payload}
+      assert payload["plan"] == %{"minutes" => 1, "zone" => %{"lo" => 130, "hi" => 150}}
+      refute Map.has_key?(payload["plan"], "steps")
+    end
+
+    test "a circuit keeps its steps and titles itself one" do
+      test_pid = self()
+      steps = [%{"name" => "TGU 5/side", "seconds" => 30}, %{"name" => "rest", "seconds" => 30}]
+
+      expect(BotArmyFitness.WorkoutStoreMock, :create, fn payload ->
+        send(test_pid, {:created, payload})
+        {:ok, %{"id" => "w-c", "title" => payload["title"]}}
+      end)
+
+      expect(BotArmyFitness.WorkoutStoreMock, :list, fn _ -> {:ok, []} end)
+
+      {id, _} =
+        open(%{"minutes" => 1, "steps" => steps, "started_at" => Session.now_ms() - 61_000})
+
+      assert {:ok, _} = SessionServer.state(id, 140)
+
+      assert_received {:created, payload}
+      assert payload["plan"]["steps"] == steps
+      assert payload["title"] =~ "Circuit 1"
+    end
+  end
+
+  describe "how it compared" do
+    test "the last time the same plan ran is named, with the differences" do
+      test_pid = self()
+
+      expect(BotArmyFitness.WorkoutStoreMock, :create, fn payload ->
+        send(test_pid, {:created, payload})
+        {:ok, %{"id" => "w-new", "title" => payload["title"]}}
+      end)
+
+      plan = %{"minutes" => 1, "zone" => %{"lo" => 130, "hi" => 150}}
+
+      previous = %{
+        "id" => "w-old",
+        "date" => "2026-12-22",
+        "duration_minutes" => 1,
+        "zone_seconds" => 30,
+        "score" => 50,
+        "plan" => plan,
+        "created_at" => "2026-12-22T06:00:00Z"
+      }
+
+      expect(BotArmyFitness.WorkoutStoreMock, :list, fn _ ->
+        {:ok, [previous, %{"id" => "w-new", "date" => Date.utc_today(), "created_at" => "2026-12-23T06:00:00Z"}]}
+      end)
+
+      {id, _} = open(%{"minutes" => 1, "started_at" => Session.now_ms() - 61_000})
+      assert {:ok, %{finished: finished}} = SessionServer.state(id, 140)
+
+      assert finished["compare"]["date"] == "2026-12-22"
+      assert finished["compare"]["zone_s"] == 30
+      assert finished["compare"]["score"] == 50
+      assert finished["compare"]["score_delta"] == finished["score"] - 50
+      assert finished["compare"]["zone_s_delta"] == finished["zone_s"] - 30
+    end
+
+    test "a different window is a different session, not a comparison" do
+      expect(BotArmyFitness.WorkoutStoreMock, :create, fn payload ->
+        {:ok, %{"id" => "w-new2", "title" => payload["title"]}}
+      end)
+
+      other = %{
+        "id" => "w-other",
+        "date" => "2026-12-22",
+        "duration_minutes" => 1,
+        "zone_seconds" => 60,
+        "score" => 100,
+        "plan" => %{"minutes" => 1, "zone" => %{"lo" => 110, "hi" => 120}},
+        "created_at" => "2026-12-22T06:00:00Z"
+      }
+
+      expect(BotArmyFitness.WorkoutStoreMock, :list, fn _ -> {:ok, [other]} end)
+
+      {id, _} = open(%{"minutes" => 1, "started_at" => Session.now_ms() - 61_000})
+      assert {:ok, %{finished: finished}} = SessionServer.state(id, 140)
+
+      refute Map.has_key?(finished, "compare")
+    end
+
+    test "a row with no plan is not evidence that it ran the same one" do
+      expect(BotArmyFitness.WorkoutStoreMock, :create, fn payload ->
+        {:ok, %{"id" => "w-new3", "title" => payload["title"]}}
+      end)
+
+      # Logged by hand from Discord: same length, no window anywhere on the row.
+      hand = %{
+        "id" => "w-hand",
+        "date" => "2026-12-22",
+        "duration_minutes" => 1,
+        "zone_seconds" => 0,
+        "score" => 0,
+        "plan" => nil,
+        "created_at" => "2026-12-22T06:00:00Z"
+      }
+
+      expect(BotArmyFitness.WorkoutStoreMock, :list, fn _ -> {:ok, [hand]} end)
+
+      {id, _} = open(%{"minutes" => 1, "started_at" => Session.now_ms() - 61_000})
+      assert {:ok, %{finished: finished}} = SessionServer.state(id, 140)
+
+      refute Map.has_key?(finished, "compare")
+    end
+  end
 end

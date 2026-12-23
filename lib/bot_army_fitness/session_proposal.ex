@@ -1,0 +1,219 @@
+defmodule BotArmyFitness.SessionProposal do
+  @moduledoc """
+  What to start, when the caller did not say.
+
+  A surface that offers START should not also have to invent the length and the window.
+  The TRAIN card carries `{"minutes": 10}` and nothing else, so a door that insists on a
+  `zone` turns the one action on the screen into a dead key. This module fills in what is
+  missing, and says where each number came from:
+
+    1. what the caller asked for                     -> `"given"`
+    2. the plan the last workout actually ran         -> `"last_plan"`
+    3. the band the last session's beats sat in       -> `"observed"`
+    4. a starting default, stated as one              -> `"default"`
+
+  Every answer carries its source. A window taken from the last session's beats is what
+  you *did*, not what you *should* do; a surface that shows it without saying so is
+  telling a lie with a number. That is why `"observed"` is a different word from
+  `"last_plan"` even though both can produce the same two integers.
+
+  Nothing here raises or refuses. A store that cannot be read is a reason to fall through
+  to the next source, not to leave a person standing on the START screen: the proposal is
+  a suggestion, and a suggestion that cannot be computed is still better than a wall. What
+  must *not* happen is a silent fall-through -- `provenance/1` keeps the reason so the
+  surface can say "no history yet" instead of pretending the default was your idea.
+  """
+
+  require Logger
+
+  @default_minutes 10
+  # A working aerobic band, not a prescription and not read from a user's age: this bot has
+  # no heart-rate-maximum estimate, and inventing one from a birthday would look more
+  # scientific than the numbers it is standing in for.
+  @default_zone %{"lo" => 110, "hi" => 140}
+  # A band taken from what happened is widened, because a window equal to the exact edges
+  # you last sat at is a target nobody can miss and nobody can aim at.
+  @observe_margin 5
+  @min_band 15
+
+  @doc """
+  Fill `minutes` and `zone` into a start request, and report where each came from.
+
+  Returns `{:ok, params, provenance}`. `params` is the request the session model can run;
+  `provenance` is what a surface needs to say out loud:
+
+      %{"minutes" => "last_plan", "zone" => "observed",
+        "last" => %{"date" => "2026-12-22", "title" => "EMOM 1", "minutes" => 1,
+                    "zone_s" => 60, "score" => 100},
+        "observed" => %{"min" => 68, "max" => 77}}
+
+  `last` and `observed` are `nil` when there is nothing to report, never a zero that reads
+  as history.
+  """
+  def fill(params, opts \\ []) when is_map(params) do
+    # Read lazily, and in this order: a caller that said what it wanted does not make this
+    # node touch a database, and a plan that supplies the window saves the beat query.
+    last = if needs?(params, ["minutes", "zone"]), do: last_plan(opts)
+    plan_zone = plan_zone(last)
+    observed = if needs?(params, ["zone"]) and is_nil(plan_zone), do: observed_band(opts)
+
+    {minutes, minutes_from} =
+      cond do
+        given?(params, "minutes") -> {Map.get(params, "minutes"), "given"}
+        is_integer(minutes = plan_minutes(last)) -> {minutes, "last_plan"}
+        true -> {@default_minutes, "default"}
+      end
+
+    {zone, zone_from} =
+      cond do
+        # Handed through untouched: an inverted window is the model's refusal to make, and
+        # a proposal that quietly replaced it would start a session nobody asked for.
+        given?(params, "zone") -> {Map.get(params, "zone"), "given"}
+        not is_nil(plan_zone) -> {plan_zone, "last_plan"}
+        zone = observed_zone(observed) -> {zone, "observed"}
+        true -> {@default_zone, "default"}
+      end
+
+    {:ok, params |> Map.put("minutes", minutes) |> Map.put("zone", zone),
+     %{
+       "minutes_source" => minutes_from,
+       "zone_source" => zone_from,
+       "last" => public_last(last),
+       "observed" => observed
+     }}
+  end
+
+  defp needs?(params, keys), do: Enum.any?(keys, &(not given?(params, &1)))
+
+  defp given?(params, key) do
+    case Map.fetch(params, key) do
+      {:ok, nil} -> false
+      {:ok, _} -> true
+      :error -> false
+    end
+  end
+
+  # ----------------------------------------------------------------------------
+  # where each number comes from
+  # ----------------------------------------------------------------------------
+
+  defp plan_minutes(%{"plan" => plan}) when is_map(plan) do
+    case plan["minutes"] do
+      n when is_integer(n) and n > 0 -> n
+      _ -> nil
+    end
+  end
+
+  defp plan_minutes(_last), do: nil
+
+  defp plan_zone(%{"plan" => plan}) when is_map(plan) do
+    case plan["zone"] do
+      %{"lo" => lo, "hi" => hi} when is_number(lo) and is_number(hi) and hi > lo ->
+        %{"lo" => lo, "hi" => hi}
+
+      _ ->
+        nil
+    end
+  end
+
+  defp plan_zone(_last), do: nil
+
+  # A minute of beats barely moves, so a band taken from one is widened to something a
+  # person can aim at -- never narrowed, which would make last time a ceiling.
+  defp observed_zone(%{"min" => lo, "max" => hi}) when is_integer(lo) and is_integer(hi) do
+    mid = div(lo + hi, 2)
+    wide = band(lo, hi, @observe_margin)
+
+    if wide["hi"] - wide["lo"] >= @min_band do
+      wide
+    else
+      lo = mid - div(@min_band, 2)
+      %{"lo" => lo, "hi" => lo + @min_band}
+    end
+  end
+
+  defp observed_zone(_observed), do: nil
+
+  defp band(lo, hi, margin), do: %{"lo" => max(40, lo - margin), "hi" => min(200, hi + margin)}
+
+  # ----------------------------------------------------------------------------
+  # the two stores, read only when a number is actually missing
+  # ----------------------------------------------------------------------------
+
+  defp last_plan(opts) do
+    case Keyword.get(opts, :last_plan) do
+      %{} = plan -> %{"plan" => plan, "date" => nil}
+      nil -> read_last_plan(opts)
+    end
+  end
+
+  defp read_last_plan(opts) do
+    store = Keyword.get(opts, :workout_store, BotArmyFitness.WorkoutStore)
+    tenant = Keyword.get(opts, :tenant_id)
+
+    if is_binary(tenant) do
+      case store.list(tenant) do
+        {:ok, workouts} -> newest_with_plan(workouts)
+        {:error, reason} -> unavailable(:workouts, reason)
+      end
+    end
+  rescue
+    e -> unavailable(:workouts, Exception.message(e))
+  end
+
+  # Sorted by when it was written rather than by `date`, because several sessions can share
+  # a day and the one that ran is the one with the later row.
+  defp newest_with_plan(workouts) do
+    workouts
+    |> Enum.filter(fn w -> is_map(w["plan"]) and map_size(w["plan"]) > 0 end)
+    |> Enum.sort_by(&(&1["created_at"] || ""), :desc)
+    |> List.first()
+  end
+
+  defp observed_band(opts) do
+    case Keyword.get(opts, :observed) do
+      %{} = band -> band
+      nil -> read_observed(opts)
+    end
+  end
+
+  defp read_observed(opts) do
+    store = Keyword.get(opts, :hr_store, BotArmyFitness.HrStore.impl())
+
+    with {:ok, session_id} when is_binary(session_id) <- store.latest_session(),
+         {:ok, %{"bpm" => %{"min" => lo, "max" => hi}}} when is_integer(lo) and is_integer(hi) <-
+           store.series(session_id) do
+      %{"min" => lo, "max" => hi}
+    else
+      {:ok, nil} -> nil
+      {:error, reason} -> unavailable(:beats, reason)
+      _ -> nil
+    end
+  rescue
+    e -> unavailable(:beats, Exception.message(e))
+  end
+
+  # A fall-through that cannot be explained is indistinguishable from a default nobody
+  # chose. One line, once per read, at a level a human reads.
+  defp unavailable(what, reason) do
+    Logger.warning("Session proposal: cannot read #{what} (#{inspect(reason)}); using defaults")
+    nil
+  end
+
+  # ----------------------------------------------------------------------------
+  # what the caller said, in the shapes a JSON body arrives in
+  # ----------------------------------------------------------------------------
+
+  # Only the facts a surface can show without lying about where they came from.
+  defp public_last(nil), do: nil
+
+  defp public_last(row) do
+    %{
+      "date" => row["date"],
+      "title" => row["title"],
+      "minutes" => row["duration_minutes"],
+      "zone_s" => row["zone_seconds"],
+      "score" => row["score"]
+    }
+  end
+end
