@@ -53,7 +53,9 @@ defmodule BotArmyFitness.HrStoreSeriesIntegrationTest do
     # 24 seconds from the first beat to the last, whatever the bucket width.
     assert series["sample_seconds"] == 24
 
-    assert {:ok, 3} = Series.zone_seconds(session, 120, 150)
+    # 1 s at target (the beat at 10:00:01 holds until 10:00:04), then 21 s, then the last
+    # beat holds for nothing measurable. Counting rows would say 3.
+    assert {:ok, 24} = Series.zone_seconds(session, 120, 150)
 
     assert {:ok, points} = Series.points(session, 10)
 
@@ -67,8 +69,43 @@ defmodule BotArmyFitness.HrStoreSeriesIntegrationTest do
     assert length(points) == 2
   end
 
+  test "seconds at target are the intervals, not the rows", %{session: session} do
+    # The defect this pins, measured 2026-12-22: a phone bridge delivered 42 beats across
+    # 61 s (0.7 Hz). Counting rows recorded 42 s at target against 61 s measured by the
+    # session, so the workout row disagreed with the score printed in its own title.
+    t0 = ~U[2026-12-22 13:00:00Z]
+
+    # 7 beats, 1.4 s apart: six intervals, 8.4 s held.
+    for i <- 0..6 do
+      ms = t0 |> DateTime.add(round(i * 1.4 * 1000), :millisecond)
+      {:ok, beat} = HrStore.beat(session, tenant(), 110.0, at: ms)
+      :ok = Series.append(beat)
+    end
+
+    assert {:ok, 8} = Series.zone_seconds(session, 100, 120)
+
+    # A reading outside the window is credited for nothing -- but the reading before it
+    # holds until it arrives, so the in-zone beat at 8.4 s now holds 1.6 s.
+    {:ok, beat} = HrStore.beat(session, tenant(), 170.0, at: DateTime.add(t0, 10, :second))
+    :ok = Series.append(beat)
+    assert {:ok, 10} = Series.zone_seconds(session, 100, 120)
+
+    # Twenty seconds out of touch is still a body reading; twenty seconds is credited.
+    {:ok, beat} = HrStore.beat(session, tenant(), 110.0, at: DateTime.add(t0, 30, :second))
+    :ok = Series.append(beat)
+    assert {:ok, 10} = Series.zone_seconds(session, 100, 120)
+
+    # Five minutes out of touch is not: `Session.credit/3` refuses a gap past a minute,
+    # and an hour nobody was watching must not become an hour at target.
+    {:ok, beat} = HrStore.beat(session, tenant(), 110.0, at: DateTime.add(t0, 330, :second))
+    :ok = Series.append(beat)
+    assert {:ok, 10} = Series.zone_seconds(session, 100, 120)
+  end
+
   test "the last session is named by its id, not by its bytes", %{session: session} do
-    {:ok, beat} = HrStore.beat(session, tenant(), 90.0, at: ~U[2026-12-22 11:00:00Z])
+    # Now, not a fixed date: the newest session is the one with the latest beat, and the
+    # cluster may already hold a run from earlier in the day.
+    {:ok, beat} = HrStore.beat(session, tenant(), 90.0, at: DateTime.utc_now())
     :ok = Series.append(beat)
 
     assert {:ok, id} = Series.latest_session()

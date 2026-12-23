@@ -35,7 +35,14 @@ defmodule BotArmyFitness.Session do
   @below_ms 30_000
   @cue_hold_ms 12_000
   @cue_gap_ms 25_000
+  # A gap longer than a minute is not credited at all -- the honesty of a score depends on
+  # it not counting the hours nobody was watching. `HrStore.Series` reads the same limit
+  # from here rather than spelling it twice: two numbers that mean "the strap is out of
+  # touch" would drift, and the row would disagree with the score in its own title.
   @max_gap_ms 60_000
+
+  @doc false
+  def max_gap_seconds, do: div(@max_gap_ms, 1_000)
 
   # The score reaches zero where the strip on the lens stops drawing: the same 20 bpm
   # margin the gauge scales to, so the picture and the number cannot disagree.

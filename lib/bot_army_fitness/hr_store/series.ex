@@ -18,6 +18,7 @@ defmodule BotArmyFitness.HrStore.Series do
   require Logger
 
   alias BotArmyFitness.SeriesRepo
+  alias BotArmyFitness.Session
 
   @table "hr_beats"
 
@@ -57,10 +58,28 @@ defmodule BotArmyFitness.HrStore.Series do
 
   @impl true
   def zone_seconds(session_id, lo, hi) do
+    # Seconds at target, summed from the beats' own `at` deltas -- not from their count.
+    #
+    # Counting rows only equals counting seconds while the strap notifies once a second.
+    # Measured 2026-12-22: a phone bridge delivered 42 beats across 61 s (0.7 Hz), so the
+    # row count said 42 s at target while the session had measured 61 -- a third low, and
+    # the reason a workout row could disagree with the score in its own title. A reading
+    # holds until the next reading, exactly as `Session.credit/3` holds it in memory, and
+    # a gap longer than `Session`'s own limit is not credited at all, so an hour nobody
+    # was watching cannot become an hour at target. The last beat has no next beat and so
+    # holds for no measurable time; the session's own arithmetic drops it the same way.
     query(
-      "SELECT count(*) FROM #{@table} WHERE session_id = $1::uuid AND bpm >= $2 AND bpm <= $3",
-      [session_id, lo, hi],
-      fn %{rows: [[n]]} -> {:ok, n} end
+      """
+      SELECT coalesce(sum(extract(epoch from held)), 0)::float8
+      FROM (
+        SELECT bpm, lead(at) OVER (ORDER BY at) - at AS held
+        FROM #{@table} WHERE session_id = $1::uuid
+      ) beats
+      WHERE bpm >= $2 AND bpm <= $3
+        AND held <= make_interval(secs => $4::int)
+      """,
+      [session_id, lo, hi, Session.max_gap_seconds()],
+      fn %{rows: [[seconds]]} -> {:ok, round(seconds)} end
     )
   end
 
@@ -78,9 +97,9 @@ defmodule BotArmyFitness.HrStore.Series do
          %{
            "session_id" => session_id,
            "beats" => count,
-           # The seconds the strap was actually reporting. `zone_seconds/3` counts beats,
-           # which is only the same thing while the strap notifies once a second -- so a
-           # reader that sees these two disagree has found a dropout, not a bug.
+           # The seconds the strap was actually reporting. `zone_seconds/3` sums the
+           # intervals between beats, so a reader who sees these two disagree has found a
+           # dropout or a strap notifying slower than once a second, not a bug.
            "sample_seconds" => span && round(span),
            "bpm" => %{
              "min" => lo && round(lo),

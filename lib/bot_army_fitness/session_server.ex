@@ -227,15 +227,15 @@ defmodule BotArmyFitness.SessionServer do
     polled = summary["zone_s"] || 0
 
     case HrStore.impl().zone_seconds(session.id, session.lo, session.hi) do
-      {:ok, beats} when beats > 0 ->
-        if abs(beats - polled) > 5 do
+      {:ok, seconds} when seconds > 0 ->
+        if abs(seconds - polled) > 5 do
           Logger.info(
-            "Fitness session #{session.id}: #{beats}s at target from #{beats} beats, " <>
+            "Fitness session #{session.id}: #{seconds}s at target from the beats' intervals, " <>
               "#{polled}s from the polls"
           )
         end
 
-        Map.put(summary, "zone_s", beats)
+        Map.put(summary, "zone_s", seconds)
 
       _ ->
         summary
