@@ -292,6 +292,8 @@ defmodule BotArmyFitness.Session do
   """
   def plan(%__MODULE__{} = s) do
     plan = %{"minutes" => s.minutes, "zone" => %{"lo" => s.lo, "hi" => s.hi}}
+    plan = if s.a, do: Map.put(plan, "a", s.a), else: plan
+    plan = if s.b, do: Map.put(plan, "b", s.b), else: plan
     if s.steps, do: Map.put(plan, "steps", s.steps), else: plan
   end
 

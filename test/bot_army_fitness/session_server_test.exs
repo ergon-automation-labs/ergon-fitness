@@ -246,7 +246,13 @@ defmodule BotArmyFitness.SessionServerTest do
       assert {:ok, _} = SessionServer.state(id, 140)
 
       assert_received {:created, payload}
-      assert payload["plan"] == %{"minutes" => 1, "zone" => %{"lo" => 130, "hi" => 150}}
+      assert payload["plan"] == %{
+               "minutes" => 1,
+               "zone" => %{"lo" => 130, "hi" => 150},
+               "a" => "TGU 5/side",
+               "b" => "Plyo 10"
+             }
+
       refute Map.has_key?(payload["plan"], "steps")
     end
 

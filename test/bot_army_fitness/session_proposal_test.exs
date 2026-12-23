@@ -91,6 +91,31 @@ defmodule BotArmyFitness.SessionProposalTest do
       assert session.lo == 130 and session.hi == 150
     end
 
+    test "brings its movements, so a repeat is the same session and not just the same clock" do
+      stub(WorkoutStoreMock, :list, fn _ ->
+        {:ok, [row(%{"plan" => Map.merge(row(%{})["plan"], %{"a" => "TGU 5/side", "b" => "Plyo 10"})})]}
+      end)
+
+      stub(HrStoreMock, :latest_session, fn -> {:ok, nil} end)
+
+      {:ok, params, from} = SessionProposal.fill(%{}, opts())
+
+      assert params["a"] == "TGU 5/side"
+      assert params["b"] == "Plyo 10"
+      assert from["movements_source"] == "last_plan"
+    end
+
+    test "a movement you named is not replaced by last time's" do
+      stub(WorkoutStoreMock, :list, fn _ ->
+        {:ok, [row(%{"plan" => Map.merge(row(%{})["plan"], %{"a" => "TGU 5/side", "b" => "Plyo 10"})})]}
+      end)
+
+      {:ok, params, from} = SessionProposal.fill(%{"a" => "row 500"}, opts())
+
+      assert params["a"] == "row 500"
+      assert from["movements_source"] == "given"
+    end
+
     test "is the newest plan, not the newest row" do
       older =
         row(%{

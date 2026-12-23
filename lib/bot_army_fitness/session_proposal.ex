@@ -74,14 +74,39 @@ defmodule BotArmyFitness.SessionProposal do
         true -> {@default_zone, "default"}
       end
 
-    {:ok, params |> Map.put("minutes", minutes) |> Map.put("zone", zone),
+    # The movements are part of the plan too: a repeat that kept the window and dropped the
+    # two exercises would leave the card saying "EMOM 1" and nothing to do in it. Never
+    # invented, though -- there is no default movement, because the bot does not know what
+    # your body is for.
+    {params, movements_from} = movements(params, last)
+
+    {:ok,
+     params |> Map.put("minutes", minutes) |> Map.put("zone", zone),
      %{
        "minutes_source" => minutes_from,
        "zone_source" => zone_from,
+       "movements_source" => movements_from,
        "last" => public_last(last),
        "observed" => observed
      }}
   end
+
+  defp movements(params, last) do
+    if given?(params, "a") or given?(params, "b") do
+      {params, "given"}
+    else
+      plan = if is_map(last), do: last["plan"] || %{}, else: %{}
+
+      if is_binary(plan["a"]) or is_binary(plan["b"]) do
+        {params |> maybe_put("a", plan["a"]) |> maybe_put("b", plan["b"]), "last_plan"}
+      else
+        {params, nil}
+      end
+    end
+  end
+
+  defp maybe_put(params, _key, value) when not is_binary(value), do: params
+  defp maybe_put(params, key, value), do: Map.put_new(params, key, value)
 
   defp needs?(params, keys), do: Enum.any?(keys, &(not given?(params, &1)))
 

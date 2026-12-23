@@ -342,6 +342,26 @@ defmodule BotArmyFitness.SessionTest do
       assert again.steps == nil
     end
 
+    test "the movements are part of the plan, or a repeat has nothing to do in it" do
+      plan = Session.plan(session())
+
+      assert plan["a"] == "TGU 5/side"
+      assert plan["b"] == "Plyo 10"
+
+      {:ok, again} = Session.new(plan)
+      assert again.a == "TGU 5/side"
+      assert again.b == "Plyo 10"
+    end
+
+    test "a session opened with no movements keeps no movements" do
+      {:ok, bare} =
+        Session.new(%{"minutes" => 5, "zone" => %{"lo" => 130, "hi" => 150}})
+
+      plan = Session.plan(bare)
+      refute Map.has_key?(plan, "a")
+      refute Map.has_key?(plan, "b")
+    end
+
     test "a step that cannot be run is refused, not guessed" do
       # A routine half-understood ticks a person through the wrong movements.
       assert {:error, "step 1 needs a name"} = Session.new(%{"minutes" => 5, "zone" => %{"lo" => 130, "hi" => 150}, "steps" => [%{"seconds" => 30}]})
