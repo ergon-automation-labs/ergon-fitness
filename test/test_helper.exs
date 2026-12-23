@@ -27,5 +27,8 @@ defmodule BotArmyFitness.HrStore.Null do
   def series(_session_id), do: {:error, :not_running}
 
   @impl true
+  def points(_session_id, _bucket_seconds), do: {:error, :not_running}
+
+  @impl true
   def latest_session, do: {:error, :not_running}
 end

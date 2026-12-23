@@ -303,6 +303,17 @@ fitness.graph.series   {}
 * a store that cannot be read is `read_failed`, never a menu of empty series: "she has kept nothing"
   and "nobody could read the log" are different sentences, and only one of them may be drawn.
 
+`fitness.hr.graph` is the other shape a graph can take: **one session's heart rate**, not twelve
+weeks of it. It reads the same `hr_beats` hypertable as `fitness.hr.series` and averages it into
+`bucket_s` seconds (default 10, capped at 300), then breaks the line wherever the strap reported
+nothing -- a bridged dropout would draw a heart rate nobody measured. `Graphs.heart_rate/2`
+decides what a point means; the page only draws it. It is not a row in the menu above because that
+menu's axis is Mondays and this one's is seconds inside a workout; folding it in would force a
+caller to name a session before it could see the menu. A session with no beats is `beats: 0` and
+an empty `points`, not a refusal; a host with no route to the series cluster is
+`series_unavailable`, and those are different facts. The curve's points are `{label, value}` with
+`label` as elapsed `m:ss` and `value` as bpm, or `null` where a bucket had no beats.
+
 A note on the two nodes: air and mini each keep their **own** `ergon_fitness`
 database (measured 2026-10-14: air held 1 workout, mini held 0). Mini's copy is a
 standby that starts empty, so a failover to mini loses her history until the data

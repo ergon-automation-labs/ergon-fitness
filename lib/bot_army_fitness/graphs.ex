@@ -32,6 +32,15 @@ defmodule BotArmyFitness.Graphs do
   `week_buckets/2` starts a week on Monday and counts twelve of them back from today, the
   same convention `HouseholdDay` gives the rest of this bot, and a page that bucketed for
   itself would eventually disagree with this module about which day a set landed in.
+
+  ## The heart-rate curve is not in this menu
+
+  `build/2` answers "what has my last twelve weeks looked like", and every series it
+  returns is a week. A session's beats are a different question with a different axis
+  (seconds inside one workout, not Mondays across the year), so it earns its own shaping
+  function, `heart_rate/2`, served by its own door (`fitness.hr.graph`). It is still this
+  module that decides what a point means -- the page only draws them -- and the reason is
+  the same: a chart is a question about her log, and the bot owns the question.
   """
 
   alias BotArmyFitness.ExerciseCatalog
@@ -89,6 +98,107 @@ defmodule BotArmyFitness.Graphs do
       cardio(data, weeks, "miles"),
       cardio(data, weeks, "minutes")
     ]
+  end
+
+  # ── the curve ────────────────────────────────────────────────────────────────
+
+  @doc """
+  The shape of one session's heart rate: what `fitness.hr.graph` answers.
+
+  `buckets` is what `HrStore.points/2` returned -- one row per `bucket_seconds`, oldest
+  first -- and this turns it into the same series map the menu carries, so a page that
+  can draw a graph can draw this one with no second renderer.
+
+  ## A missing bucket is a break, not a straight line
+
+  The strap notifies once a second; the store averages that into buckets, and a bucket
+  with no beats is absent. This walks the time between the first and the last bucket and
+  emits `nil` for the ones that were not there, because a page joining the dots across a
+  dropout would draw a heart rate that never happened. `nil` is this module's word for
+  "no measurement here", and a page that cannot break its line should drop those points
+  rather than bridge them.
+
+  Silence before the first bucket and after the last is not drawn: a session that took a
+  minute to find a pulse should not open with a minute of blank axis.
+  """
+  @spec heart_rate([map()], pos_integer()) :: map()
+  def heart_rate(buckets, bucket_seconds)
+      when is_list(buckets) and is_integer(bucket_seconds) and bucket_seconds > 0 do
+    beats =
+      buckets
+      |> Enum.flat_map(&beat/1)
+      |> Enum.sort_by(fn {second, _bpm} -> second end)
+
+    case beats do
+      [] ->
+        series(
+          "fitness.hr.trend",
+          "Heart rate",
+          "bpm",
+          "line",
+          "one point every #{bucket_seconds} s -- the strap reported nothing for this session",
+          []
+        )
+
+      [{first, _bpm} | _rest] ->
+        by_second = Map.new(beats)
+        last = beats |> List.last() |> elem(0)
+
+        points =
+          for step <- 0..Integer.floor_div(last - first, bucket_seconds) do
+            offset = step * bucket_seconds
+            second = first + offset
+
+            %{
+              "label" => elapsed_label(offset),
+              "value" => bpm_value(Map.get(by_second, second))
+            }
+          end
+
+        series(
+          "fitness.hr.trend",
+          "Heart rate",
+          "bpm",
+          "line",
+          "one point every #{bucket_seconds} s the strap reported; a gap is a dropout, drawn as a break rather than a line across a heart rate nobody measured",
+          points
+        )
+    end
+  end
+
+  defp beat(%{"at" => at, "bpm" => bpm}) when is_number(bpm) do
+    case unix_seconds(at) do
+      nil -> []
+      second -> [{second, bpm}]
+    end
+  end
+
+  defp beat(_other), do: []
+
+  # A curve's point is a heart rate, and a heart rate is a whole beat per minute; the
+  # averaged float the store returns is a measuring artefact, not a second meaning.
+  defp bpm_value(nil), do: nil
+  defp bpm_value(bpm) when is_number(bpm), do: round(bpm)
+
+  defp unix_seconds(%DateTime{} = at), do: DateTime.to_unix(at)
+
+  defp unix_seconds(%NaiveDateTime{} = at),
+    do: NaiveDateTime.diff(at, ~N[1970-01-01 00:00:00])
+
+  defp unix_seconds(at) when is_binary(at) do
+    case DateTime.from_iso8601(at) do
+      {:ok, datetime, _offset} -> DateTime.to_unix(datetime)
+      _other -> nil
+    end
+  end
+
+  defp unix_seconds(_other), do: nil
+
+  # Minutes and seconds from the first bucket: the axis is the session's own clock, not
+  # a clock the page would have to reconstruct from a timestamp it was not given.
+  defp elapsed_label(seconds) do
+    seconds = max(seconds, 0)
+    "#{div(seconds, 60)}:#{String.pad_leading(Integer.to_string(rem(seconds, 60)), 2, "0")}"
   end
 
   # ── the series ────────────────────────────────────────────────────────────────

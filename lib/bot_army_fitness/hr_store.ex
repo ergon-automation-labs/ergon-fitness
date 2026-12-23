@@ -49,11 +49,29 @@ defmodule BotArmyFitness.HrStore do
   @doc "Everything kept for one session, so a surface can say what made a number."
   @callback series(session_id :: String.t()) :: {:ok, map()} | {:error, term()}
 
+  @doc """
+  The beats of one session as a curve: one average per `bucket_seconds`, oldest first.
+
+  A session at 1 Hz holds a few thousand rows and a chart holds a few hundred, so the
+  averaging belongs beside the rows rather than in the page that draws them. Each row is
+  `%{"at" => iso8601, "bpm" => number}`; a bucket with no beats is **absent**, because a
+  missing second is a dropout and a reader that filled it in would draw a heart rate
+  nobody measured.
+
+  Returns `{:error, :not_running}` on a host with no series cluster, the same way the
+  other reads here do: a curve is not worth a boot failure.
+  """
+  @callback points(session_id :: String.t(), bucket_seconds :: pos_integer()) ::
+              {:ok, [%{String.t() => term()}]} | {:error, term()}
+
   @doc "The most recent session this cluster has any beats for."
   @callback latest_session() :: {:ok, String.t() | nil} | {:error, term()}
 
   @doc false
   def impl, do: Application.get_env(:bot_army_fitness, :hr_store, BotArmyFitness.HrStore.Series)
+
+  @doc "The widest bucket a curve may ask for; anything coarser is a summary, not a shape."
+  def max_bucket_seconds, do: 300
 
   @doc """
   Build a beat from what a door was told.

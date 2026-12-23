@@ -154,6 +154,12 @@ defmodule BotArmyFitness.NATS.Consumer do
         "The beats one session kept, on the time-series cluster: how many, how long the strap reported, and the range"
     },
     %{
+      subject: "fitness.hr.graph",
+      type: :request_reply,
+      description:
+        "One session's heart rate as a curve: an average per bucket, with the strap's dropouts left as breaks"
+    },
+    %{
       subject: "fitness.lens.greeting",
       type: :request_reply,
       description:
@@ -605,6 +611,12 @@ defmodule BotArmyFitness.NATS.Consumer do
         publish_reply(
           nats_msg.reply_to,
           BotArmyFitness.Handlers.HrHandler.handle_series(message)
+        )
+
+      "fitness.hr.graph" ->
+        publish_reply(
+          nats_msg.reply_to,
+          BotArmyFitness.Handlers.HrGraphHandler.handle_graph(message)
         )
 
       "fitness.workout.plan.generate" ->

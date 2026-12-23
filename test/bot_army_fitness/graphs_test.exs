@@ -151,6 +151,79 @@ defmodule BotArmyFitness.GraphsTest do
     end
   end
 
+  describe "heart_rate/2" do
+    test "is one point per bucket, labelled by the session's own clock" do
+      graph =
+        Graphs.heart_rate(
+          [
+            beat(~U[2026-10-16 10:00:00Z], 120.4),
+            beat(~U[2026-10-16 10:00:10Z], 128.6),
+            beat(~U[2026-10-16 10:00:20Z], 131.0)
+          ],
+          10
+        )
+
+      assert graph["id"] == "fitness.hr.trend"
+      assert graph["kind"] == "line"
+      assert graph["unit"] == "bpm"
+
+      assert graph["points"] == [
+               %{"label" => "0:00", "value" => 120},
+               %{"label" => "0:10", "value" => 129},
+               %{"label" => "0:20", "value" => 131}
+             ]
+    end
+
+    test "leaves a missed bucket as a break instead of drawing across it" do
+      graph =
+        Graphs.heart_rate(
+          [
+            beat(~U[2026-10-16 10:00:00Z], 120),
+            beat(~U[2026-10-16 10:00:30Z], 140)
+          ],
+          10
+        )
+
+      assert graph["points"] == [
+               %{"label" => "0:00", "value" => 120},
+               %{"label" => "0:10", "value" => nil},
+               %{"label" => "0:20", "value" => nil},
+               %{"label" => "0:30", "value" => 140}
+             ]
+    end
+
+    test "does not open or close the curve with silence the strap never reported" do
+      graph =
+        Graphs.heart_rate([beat(~U[2026-10-16 10:05:00Z], 121)], 10)
+
+      assert graph["points"] == [%{"label" => "0:00", "value" => 121}]
+    end
+
+    test "a session with no beats is an empty series that says so" do
+      graph = Graphs.heart_rate([], 10)
+
+      assert graph["points"] == []
+      assert graph["note"] =~ "reported nothing"
+    end
+
+    test "reads an ISO-8601 time as well as a DateTime" do
+      graph =
+        Graphs.heart_rate(
+          [%{"at" => "2026-10-16T10:00:00Z", "bpm" => 118}],
+          10
+        )
+
+      assert graph["points"] == [%{"label" => "0:00", "value" => 118}]
+    end
+
+    test "drops a row that names no readable time rather than inventing a point" do
+      graph = Graphs.heart_rate([%{"at" => "not a time", "bpm" => 118}], 10)
+      assert graph["points"] == []
+    end
+  end
+
+  defp beat(at, bpm), do: %{"at" => DateTime.to_iso8601(at), "bpm" => bpm}
+
   defp graphs(data), do: Map.new(Graphs.build(data, @today), &{&1["id"], &1})
   defp values(series), do: Enum.map(series["points"], & &1["value"])
 

@@ -103,6 +103,43 @@ defmodule BotArmyFitness.HrStore.Series do
     )
   end
 
+  @impl true
+  def points(session_id, bucket_seconds)
+      when is_binary(session_id) and is_integer(bucket_seconds) and bucket_seconds > 0 and
+             bucket_seconds <= 300 do
+    # `time_bucket` rather than `gapfill`: the gaps are wanted. A bucket the strap did not
+    # report is left out of this answer and the series breaks its line there, so a dropout
+    # cannot be drawn as a heart rate that held steady. The width arrives as a parameter
+    # and is cast, because Postgres cannot infer a bare `$2` inside `make_interval`.
+    query(
+      """
+      SELECT time_bucket(make_interval(secs => $2::int), at) AS bucket, avg(bpm)
+      FROM #{@table}
+      WHERE session_id = $1::uuid
+      GROUP BY bucket
+      ORDER BY bucket ASC
+      """,
+      [session_id, bucket_seconds],
+      fn %{rows: rows} ->
+        {:ok,
+         Enum.map(rows, fn [at, bpm] ->
+           %{"at" => iso8601(at), "bpm" => bpm}
+         end)}
+      end
+    )
+  end
+
+  def points(_session_id, _bucket_seconds), do: {:error, :bad_bucket}
+
+  # A `timestamptz` decodes as a UTC `DateTime` here. The naive clause exists so a driver
+  # configuration that hands back wall-clock time still yields an instant with an offset
+  # -- a curve whose every point was dropped for want of a `Z` is a worse failure than a
+  # stated UTC assumption.
+  defp iso8601(%DateTime{} = at), do: DateTime.to_iso8601(at)
+
+  defp iso8601(%NaiveDateTime{} = at),
+    do: at |> DateTime.from_naive!("Etc/UTC") |> DateTime.to_iso8601()
+
   # A beat that arrives before the repo is up (or on a host with no series cluster) is not
   # an error worth a log line per beat -- it is a store that is not there.
   defp running?, do: Process.whereis(SeriesRepo) != nil
