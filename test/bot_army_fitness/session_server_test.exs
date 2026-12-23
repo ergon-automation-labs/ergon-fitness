@@ -126,6 +126,54 @@ defmodule BotArmyFitness.SessionServerTest do
       assert SessionServer.beat_all(nil) == :ok
     end
 
+    test "a beat is kept, a poll is not, and the clock names the beats after the workout" do
+      # The defect this pins: `fitness.session.state` also carries a bpm, so appending from
+      # the tick would keep a row for every look the lens took and inflate `zone_seconds`
+      # by however often a page refreshed. Only the beat door writes.
+      Application.put_env(:bot_army_fitness, :hr_store, BotArmyFitness.HrStoreMock)
+      on_exit(fn -> Application.put_env(:bot_army_fitness, :hr_store, BotArmyFitness.HrStore.Null) end)
+
+      # Collected rather than asserted per call: `beat_all` reaches every session on the
+      # node, including ones a previous test left open, so the filter is the session id.
+      {:ok, kept} = Agent.start_link(fn -> [] end)
+
+      stub(BotArmyFitness.HrStoreMock, :append, fn beat ->
+        Agent.update(kept, &[beat | &1])
+        :ok
+      end)
+
+      stub(BotArmyFitness.HrStoreMock, :zone_seconds, fn _id, lo, hi ->
+        assert {lo, hi} == {130, 150}
+        {:ok, 40}
+      end)
+
+      expect(BotArmyFitness.WorkoutStoreMock, :create, fn p ->
+        {:ok, %{"id" => "w-9", "title" => p["title"]}}
+      end)
+
+      expect(BotArmyFitness.WorkoutStoreMock, :list, fn _ -> {:ok, []} end)
+
+      expect(BotArmyFitness.HrStoreMock, :attach_workout, fn _session_id, workout_id ->
+        assert workout_id == "w-9"
+        {:ok, 2}
+      end)
+
+      # Ten minutes and just started: the clock must not end it between the two beats, or
+      # the second beat is heard by a session that has already logged and is dropped.
+      {id, _} = open(%{"minutes" => 10, "started_at" => Session.now_ms()})
+      SessionServer.beat_all(140)
+      SessionServer.beat_all(141)
+      _ = SessionServer.state(id, 145)
+
+      mine = Agent.get(kept, fn all -> all |> Enum.filter(&(&1.session_id == id)) end)
+      assert mine |> Enum.map(& &1.bpm) |> Enum.sort() == [140, 141]
+      assert Enum.all?(mine, &match?(%DateTime{}, &1.at))
+
+      assert {:ok, summary} = SessionServer.finish(id)
+      # Forty seconds from the beats, not from the one poll that happened to land in the window.
+      assert summary["zone_s"] == 40
+    end
+
     test "a session that ended is no longer findable, so the lens cannot paint a round" do
       expect(BotArmyFitness.WorkoutStoreMock, :create, fn p ->
         {:ok, %{"id" => "w-4", "title" => p["title"]}}

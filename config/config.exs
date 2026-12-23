@@ -31,7 +31,16 @@ if config_env() != :test and File.exists?(".env") do
 end
 
 # Ecto repositories for migrations
-config :bot_army_fitness, ecto_repos: [BotArmyFitness.Repo]
+#
+# Two, on purpose: the ledger (`Repo`) and the beats (`SeriesRepo`, on the time-series
+# cluster). `priv: "priv/series"` keeps their migrations apart, so `mix ecto.migrate` on
+# one can never run the other's DDL against the wrong server, and `series_migrations` is
+# the version table this repo keeps in the series database.
+config :bot_army_fitness, ecto_repos: [BotArmyFitness.Repo, BotArmyFitness.SeriesRepo]
+
+config :bot_army_fitness, BotArmyFitness.SeriesRepo,
+  priv: "priv/series",
+  migration_source: "series_migrations"
 
 # Intent thresholds for fitness heartbeat decisions
 config :bot_army_fitness, :intent_thresholds, %{
@@ -53,4 +62,3 @@ config :bot_army_fitness, BotArmyFitness.Repo,
 if File.exists?("config/#{Mix.env()}.exs") do
   import_config "#{Mix.env()}.exs"
 end
-

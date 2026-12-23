@@ -148,6 +148,12 @@ defmodule BotArmyFitness.NATS.Consumer do
       description: "Leave a session early; the clock is what normally ends one"
     },
     %{
+      subject: "fitness.hr.series",
+      type: :request_reply,
+      description:
+        "The beats one session kept, on the time-series cluster: how many, how long the strap reported, and the range"
+    },
+    %{
       subject: "fitness.lens.greeting",
       type: :request_reply,
       description:
@@ -593,6 +599,12 @@ defmodule BotArmyFitness.NATS.Consumer do
         publish_reply(
           nats_msg.reply_to,
           BotArmyFitness.Handlers.SessionHandler.handle_finish(message)
+        )
+
+      "fitness.hr.series" ->
+        publish_reply(
+          nats_msg.reply_to,
+          BotArmyFitness.Handlers.HrHandler.handle_series(message)
         )
 
       "fitness.workout.plan.generate" ->

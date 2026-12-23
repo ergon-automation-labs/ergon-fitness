@@ -17,6 +17,24 @@ if config_env() != :test do
       ssl: false
     )
   )
+
+  # The beats. A second cluster, resolved through its own tier so it cannot fall through
+  # to `DATABASE_HOST` and write time series into the OLTP server: `generic: "TIMESCALE"`
+  # reads `TIMESCALE_HOST` / `TIMESCALE_PORT` (30001 by default), and
+  # `BOT_ARMY_FITNESS_SERIES_DB_*` overrides any single field for this bot.
+  config(
+    :bot_army_fitness,
+    BotArmyFitness.SeriesRepo,
+    Keyword.merge(
+      RuntimeDbConfig.resolve("BOT_ARMY_FITNESS_SERIES",
+        generic: "TIMESCALE",
+        database: "ergon_fitness",
+        port: 30001
+      ),
+      pool_size: RuntimeDbConfig.pool_size("BOT_ARMY_FITNESS_SERIES", 5),
+      ssl: false
+    )
+  )
 end
 
 # NATS connection.

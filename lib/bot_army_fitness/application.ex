@@ -40,6 +40,7 @@ defmodule BotArmyFitness.Application do
         BotArmyFitness.SessionSupervisor
       ]
       |> maybe_add_repo()
+      |> maybe_add_series_repo()
       |> maybe_add_goal_store()
       |> maybe_add_goal_scheduler()
       |> maybe_add_reminder_scheduler()
@@ -56,6 +57,14 @@ defmodule BotArmyFitness.Application do
 
   defp maybe_add_repo(children) do
     if @env == :test, do: children, else: [BotArmyFitness.Repo | children]
+  end
+
+  # The beats, on the other cluster. Not in test: the suite has no series database and a
+  # repo that cannot connect would either crash the boot or sit in a reconnect loop. The
+  # store answers `{:error, :not_running}` there, which is a fact about the host and not an
+  # error, so a session in a test still runs -- it just cannot keep its beats.
+  defp maybe_add_series_repo(children) do
+    if @env == :test, do: children, else: [BotArmyFitness.SeriesRepo | children]
   end
 
   defp maybe_add_goal_store(children) do

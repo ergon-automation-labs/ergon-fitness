@@ -15,6 +15,7 @@ defmodule BotArmyFitness.SessionServer do
   use GenServer
   require Logger
 
+  alias BotArmyFitness.HrStore
   alias BotArmyFitness.Session
 
   @registry BotArmyFitness.SessionRegistry
@@ -131,7 +132,38 @@ defmodule BotArmyFitness.SessionServer do
 
   @impl true
   def handle_cast({:beat, bpm, now}, state) do
+    keep(state, bpm, now)
     {:noreply, tick(state, bpm, now)}
+  end
+
+  # A beat is kept; a poll is not. `fitness.session.state` also carries a bpm, and appending
+  # from there would keep a beat for every look the lens took -- an extra row every few
+  # seconds and a `zone_seconds` inflated by however often a page happened to refresh. The
+  # strap notifies once a second whether or not anybody is looking, so only the beat door
+  # writes: "the wearer is the sensor, and a poll is only a look at it".
+  defp keep(%{logged: logged}, _bpm, _now) when logged != nil, do: :ok
+
+  defp keep(state, bpm, now) do
+    case HrStore.beat(state.session.id, state.session.tenant_id, bpm,
+           at: DateTime.from_unix!(now, :millisecond)
+         ) do
+      {:ok, beat} ->
+        case HrStore.impl().append(beat) do
+          :ok ->
+            :ok
+
+          {:error, :not_running} ->
+            :ok
+
+          {:error, why} ->
+            Logger.debug("Fitness session #{state.session.id}: beat not kept (#{inspect(why)})")
+        end
+
+      {:error, why} ->
+        Logger.debug("Fitness session #{state.session.id}: not a beat (#{inspect(why)})")
+    end
+
+    :ok
   end
 
   defp tick(%{logged: logged} = state, _bpm, _now) when logged != nil, do: state
@@ -154,11 +186,17 @@ defmodule BotArmyFitness.SessionServer do
   defp close(state) do
     session = state.session
     at = min(Session.now_ms(), session.started_at + session.minutes * 60_000)
-    summary = Session.summary(session, at)
+
+    summary =
+      session
+      |> Session.summary(at)
+      |> measured(session)
 
     summary =
       case log_workout(session, summary) do
         {:ok, workout_id} ->
+          attach(session, workout_id)
+
           summary
           |> Map.put("workout_id", workout_id)
           |> Map.merge(run(session))
@@ -169,6 +207,46 @@ defmodule BotArmyFitness.SessionServer do
       end
 
     {summary, %{state | logged: summary, session: session}}
+  end
+
+  # The seconds at target, from the beats when there are any. The summary's own count comes
+  # from the polls that landed inside the window, which is a measurement of the page's
+  # refresh rate, not of the workout. Where the two disagree, the disagreement is said out
+  # loud once: a number that quietly changes its meaning is worse than a wrong one.
+  defp measured(summary, session) do
+    polled = summary["zone_s"] || 0
+
+    case HrStore.impl().zone_seconds(session.id, session.lo, session.hi) do
+      {:ok, beats} when beats > 0 ->
+        if abs(beats - polled) > 5 do
+          Logger.info(
+            "Fitness session #{session.id}: #{beats}s at target from #{beats} beats, " <>
+              "#{polled}s from the polls"
+          )
+        end
+
+        Map.put(summary, "zone_s", beats)
+
+      _ ->
+        summary
+    end
+  end
+
+  # Name the beats by the workout they became, once there is a workout to name them after.
+  defp attach(session, workout_id) do
+    case HrStore.impl().attach_workout(session.id, workout_id) do
+      {:ok, 0} ->
+        :ok
+
+      {:ok, n} ->
+        Logger.info("Fitness session #{session.id}: #{n} beats named to #{workout_id}")
+
+      {:error, :not_running} ->
+        :ok
+
+      {:error, why} ->
+        Logger.debug("Fitness session #{session.id}: beats not named (#{inspect(why)})")
+    end
   end
 
   defp log_workout(session, summary) do
