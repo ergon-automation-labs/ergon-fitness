@@ -47,15 +47,20 @@ defmodule BotArmyFitness.SessionProposal do
                     "zone_s" => 60, "score" => 100},
         "observed" => %{"min" => 68, "max" => 77}}
 
-  `last` and `observed` are `nil` when there is nothing to report, never a zero that reads
-  as history.
+  A key is **absent** when that store was never asked, and `nil` when it was asked and had
+  nothing: "no history yet" and "nobody looked" are different facts, and a surface that
+  shows `last: null` for a request that never read the log is inventing a silence.
   """
   def fill(params, opts \\ []) when is_map(params) do
     # Read lazily, and in this order: a caller that said what it wanted does not make this
     # node touch a database, and a plan that supplies the window saves the beat query.
-    last = if needs?(params, ["minutes", "zone"]), do: last_plan(opts)
+    # `a`/`b` count as part of the plan, so a card that sends only minutes and a window
+    # still gets the movements it does not carry.
+    asked_last? = needs?(params, ["minutes", "zone", "a", "b"])
+    last = if asked_last?, do: last_plan(opts)
     plan_zone = plan_zone(last)
-    observed = if needs?(params, ["zone"]) and is_nil(plan_zone), do: observed_band(opts)
+    asked_beats? = needs?(params, ["zone"]) and is_nil(plan_zone)
+    observed = if asked_beats?, do: observed_band(opts)
 
     {minutes, minutes_from} =
       cond do
@@ -80,16 +85,18 @@ defmodule BotArmyFitness.SessionProposal do
     # your body is for.
     {params, movements_from} = movements(params, last)
 
-    {:ok,
-     params |> Map.put("minutes", minutes) |> Map.put("zone", zone),
+    {:ok, params |> Map.put("minutes", minutes) |> Map.put("zone", zone),
      %{
        "minutes_source" => minutes_from,
        "zone_source" => zone_from,
-       "movements_source" => movements_from,
-       "last" => public_last(last),
-       "observed" => observed
-     }}
+       "movements_source" => movements_from
+     }
+     |> maybe_report("last", asked_last?, public_last(last))
+     |> maybe_report("observed", asked_beats?, observed)}
   end
+
+  defp maybe_report(provenance, _key, false, _value), do: provenance
+  defp maybe_report(provenance, key, true, value), do: Map.put(provenance, key, value)
 
   defp movements(params, last) do
     if given?(params, "a") or given?(params, "b") do

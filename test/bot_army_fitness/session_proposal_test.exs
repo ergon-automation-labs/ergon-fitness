@@ -182,21 +182,51 @@ defmodule BotArmyFitness.SessionProposalTest do
     end
 
     test "is never read when the caller said what they wanted" do
-      # A store that would raise if it were touched: with both numbers given, nothing is read.
+      # A store that would raise if it were touched. Every field is given here, movements
+      # included, because a card that names the work and the window has nothing to ask for.
       defmodule ExplodingStore do
-        def list(_), do: raise("the workout store was read for a window that was given")
+        def list(_), do: raise("the workout store was read for a plan that was given")
         def latest_session, do: raise("the beat store was read for a window that was given")
       end
 
-      {:ok, params, from} =
-        SessionProposal.fill(%{"minutes" => 5, "zone" => %{"lo" => 120, "hi" => 140}},
-          workout_store: ExplodingStore,
-          hr_store: ExplodingStore,
-          tenant_id: @tenant
-        )
+      log =
+        capture_log(fn ->
+          {:ok, params, from} =
+            SessionProposal.fill(
+              %{
+                "minutes" => 5,
+                "zone" => %{"lo" => 120, "hi" => 140},
+                "a" => "TGU 5/side",
+                "b" => "Plyo 10"
+              },
+              workout_store: ExplodingStore,
+              hr_store: ExplodingStore,
+              tenant_id: @tenant
+            )
 
-      assert from["zone_source"] == "given"
-      assert params["zone"] == %{"lo" => 120, "hi" => 140}
+          assert from["zone_source"] == "given"
+          assert from["movements_source"] == "given"
+          # Not `null`: absence is "nobody looked", and nobody needed to.
+          refute Map.has_key?(from, "last")
+          refute Map.has_key?(from, "observed")
+          assert params["zone"] == %{"lo" => 120, "hi" => 140}
+        end)
+
+      refute log =~ "Session proposal:"
+    end
+
+    test "is read for the movements alone when only the numbers were given" do
+      stub(WorkoutStoreMock, :list, fn _ -> {:ok, [row(%{"plan" => Map.put(row(%{})["plan"], "a", "TGU 5/side")})]} end)
+
+      {:ok, params, from} =
+        SessionProposal.fill(%{"minutes" => 5, "zone" => %{"lo" => 120, "hi" => 140}}, opts())
+
+      assert params["a"] == "TGU 5/side"
+      assert from["movements_source"] == "last_plan"
+      assert from["minutes_source"] == "given"
+      # The window was given, so the beats were never asked -- but the log was.
+      refute Map.has_key?(from, "observed")
+      assert from["last"]["date"] == "2026-12-22"
     end
   end
 
