@@ -9,7 +9,8 @@ defmodule BotArmyFitness.HrStore.Series do
 
   Nothing here builds an Ecto schema for the hypertable. A beat has no id and is never
   loaded as a struct -- it is inserted in windows and counted -- so a schema module would
-  be a second description of a table that only ever appears in `insert_all` and SQL.
+  be a second description of a table that only ever appears in `insert_all` and SQL. The
+  cost of having no schema is that nothing dumps an id for us: see `uuid!/1` and `param!/1`.
   """
 
   @behaviour BotArmyFitness.HrStore
@@ -24,8 +25,8 @@ defmodule BotArmyFitness.HrStore.Series do
   def append(%{session_id: session_id, at: at, bpm: bpm} = beat) do
     with true <- running?(),
          row = %{
-           session_id: session_id,
-           tenant_id: beat[:tenant_id],
+           session_id: uuid!(session_id),
+           tenant_id: uuid!(beat[:tenant_id]),
            at: at,
            bpm: bpm,
            rr_ms: beat[:rr_ms]
@@ -39,7 +40,7 @@ defmodule BotArmyFitness.HrStore.Series do
   rescue
     e ->
       Logger.debug("hr series: append refused -- #{Exception.message(e)}")
-      {:error, :series_error}
+      {:error, {:series_error, Exception.message(e)}}
   end
 
   @impl true
@@ -97,7 +98,7 @@ defmodule BotArmyFitness.HrStore.Series do
       "SELECT session_id FROM #{@table} GROUP BY session_id ORDER BY max(at) DESC LIMIT 1",
       [],
       fn
-        %{rows: [[id]]} -> {:ok, id}
+        %{rows: [[id]]} -> {:ok, Ecto.UUID.load!(id)}
         %{rows: []} -> {:ok, nil}
       end
     )
@@ -135,10 +136,26 @@ defmodule BotArmyFitness.HrStore.Series do
   # configuration that hands back wall-clock time still yields an instant with an offset
   # -- a curve whose every point was dropped for want of a `Z` is a worse failure than a
   # stated UTC assumption.
-  defp iso8601(%DateTime{} = at), do: DateTime.to_iso8601(at)
+  # A bucket boundary is a whole second: `time_bucket` counts from 2000-01-01, and the
+  # width is a whole number of seconds, so no point of this curve ever falls between two
+  # ticks. Truncated rather than printed with six zeros -- the label of a graph point is
+  # read by a person.
+  defp iso8601(%DateTime{} = at), do: at |> DateTime.truncate(:second) |> DateTime.to_iso8601()
 
   defp iso8601(%NaiveDateTime{} = at),
-    do: at |> DateTime.from_naive!("Etc/UTC") |> DateTime.to_iso8601()
+    do: at |> DateTime.from_naive!("Etc/UTC") |> iso8601()
+
+  # Postgrex wants a `uuid` parameter as 16 bytes, not the 36 characters the rest of the
+  # fleet passes around, and with no schema there is nothing between the caller and the
+  # wire to do it. Measured 2026-12-22: a 36-character session id made every insert raise
+  # `Postgrex expected a binary of 16 bytes`, at `:debug`, which is how two sessions were
+  # scored 98 and 100 with zero beats kept. `uuid?/1` in the tests pins both directions.
+  defp uuid!(nil), do: nil
+  defp uuid!(value) when is_binary(value), do: Ecto.UUID.dump!(value)
+
+  # Every string this store passes is an id. An integer (a bucket width, a bpm) is not.
+  defp param!(value) when is_binary(value), do: uuid!(value)
+  defp param!(value), do: value
 
   # A beat that arrives before the repo is up (or on a host with no series cluster) is not
   # an error worth a log line per beat -- it is a store that is not there.
@@ -146,13 +163,16 @@ defmodule BotArmyFitness.HrStore.Series do
 
   defp query(sql, params, shape) do
     if running?() do
-      SeriesRepo.query!(sql, params) |> shape.()
+      SeriesRepo.query!(sql, Enum.map(params, &param!/1)) |> shape.()
     else
       {:error, :not_running}
     end
   rescue
     e ->
       Logger.debug("hr series: #{inspect(e.__struct__)} -- #{Exception.message(e)}")
-      {:error, :series_error}
+      # The message travels with the error. A refusal that says only `:series_error` costs a
+      # deploy to diagnose: on 2026-12-22 the beats had been refused for two sessions with
+      # the reason sitting in a `:debug` line nobody had turned on.
+      {:error, {:series_error, Exception.message(e)}}
   end
 end
