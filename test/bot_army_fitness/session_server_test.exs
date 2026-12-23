@@ -177,6 +177,53 @@ defmodule BotArmyFitness.SessionServerTest do
       assert summary["zone_s"] == 40
     end
 
+    test "a poll that brings no reading is answered with the beat the session holds" do
+      # The defect this pins: the page and the bot reach the strap by different roads. On
+      # 2026-12-23 the beats were on 4222 and in the store while `fleet fit` could not
+      # reach the bridge for a tick, so the page said `NO BEAT` about a session with a
+      # beat in it. "No bpm in the question" is not "no bpm in the room".
+      Application.put_env(:bot_army_fitness, :hr_store, BotArmyFitness.HrStoreMock)
+
+      on_exit(fn ->
+        Application.put_env(:bot_army_fitness, :hr_store, BotArmyFitness.HrStore.Null)
+      end)
+
+      stub(BotArmyFitness.HrStoreMock, :append, fn _beat -> :ok end)
+
+      {id, _} = open(%{"minutes" => 10, "started_at" => Session.now_ms()})
+      SessionServer.beat_all(138)
+      # A call to the session's own process is a barrier: when this answers, the beat above
+      # has been handled.
+      _ = SessionServer.state(id, 139)
+
+      assert {:ok, %{snapshot: held}} = SessionServer.state(id, nil)
+      assert held["bpm"] == 138
+
+      # A caller that did bring a reading is still believed over the one in memory.
+      assert {:ok, %{snapshot: live}} = SessionServer.state(id, 151)
+      assert live["bpm"] == 151
+    end
+
+    test "a beat older than the strap's own interval is not repeated as if it were live" do
+      # A stopped strap must not keep drawing a heart rate: the same rule the bridge applies
+      # to its own `stale` flag. Ten seconds is the window; eleven is silence, not a memory.
+      Application.put_env(:bot_army_fitness, :hr_store, BotArmyFitness.HrStoreMock)
+
+      on_exit(fn ->
+        Application.put_env(:bot_army_fitness, :hr_store, BotArmyFitness.HrStore.Null)
+      end)
+
+      stub(BotArmyFitness.HrStoreMock, :append, fn _beat -> :ok end)
+
+      {id, _} = open(%{"minutes" => 10, "started_at" => Session.now_ms()})
+      SessionServer.beat_all(138)
+      _ = SessionServer.state(id, 139)
+
+      later = Session.now_ms() + 11_000
+      assert {:ok, %{snapshot: cold}} = SessionServer.state(id, nil, later)
+      assert is_nil(cold["bpm"])
+    end
+
     test "a store that refuses the beat says so once, and the session goes on" do
       # A beat the store will not keep is not a reason to end the workout -- but it was
       # silent for two sessions on 2026-12-22, at `:debug`, which is how a whole feature

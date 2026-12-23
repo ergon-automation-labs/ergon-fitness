@@ -297,6 +297,19 @@ defmodule BotArmyFitness.Session do
     if s.steps, do: Map.put(plan, "steps", s.steps), else: plan
   end
 
+  @doc """
+  The movements the plan will ask for, in the order it will ask for them.
+
+  An EMOM's plan is the two it alternates; a routine's is its blocks. This is the list a
+  briefing reads from, so the first two blocks are not the only ones a person is warned
+  about -- a card that previews two of twelve and calls it today is the shock it was
+  supposed to prevent.
+  """
+  def movements(%__MODULE__{steps: steps}) when is_list(steps),
+    do: Enum.map(steps, & &1["name"])
+
+  def movements(%__MODULE__{} = s), do: [movement(s.a, s.b, 1), movement(s.a, s.b, 2)]
+
   @doc "The plan is over. The clock ends a session; nothing else does."
   def done?(%__MODULE__{} = s, now), do: elapsed_ms(s, now) >= s.minutes * 60_000
 
@@ -478,6 +491,11 @@ defmodule BotArmyFitness.Session do
       # infer it: a two-block circuit and an EMOM both report `of_steps: 2`, and a page
       # that guessed would call a routine a metronome.
       "kind" => if(s.steps, do: "circuit", else: "emom"),
+      # Every movement the plan will ask for, in the order it will ask for them. A page
+      # that is about to start cannot reconstruct this from `movement` and `next`, and a
+      # briefing that names only the first two blocks is a briefing that leaves the rest
+      # a surprise.
+      "plan" => movements(s),
       "round" => round(s, now),
       "of" => rounds(s),
       "step" => here["step"],

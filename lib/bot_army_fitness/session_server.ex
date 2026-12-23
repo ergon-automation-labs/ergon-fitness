@@ -19,6 +19,11 @@ defmodule BotArmyFitness.SessionServer do
   alias BotArmyFitness.Session
 
   @registry BotArmyFitness.SessionRegistry
+
+  # How long a beat stays worth repeating to a caller that asked without one. The strap
+  # notifies once a second, so a beat older than a handful of intervals means the strap is
+  # off or out of range; answering with it would draw a heart rate nobody is producing.
+  @beat_fresh_ms 10_000
   @supervisor BotArmyFitness.SessionSupervisor
 
   # API
@@ -108,7 +113,7 @@ defmodule BotArmyFitness.SessionServer do
       "Fitness session #{session.id} opened: #{session.minutes} min, zone #{session.lo}-#{session.hi}"
     )
 
-    {:ok, %{session: session, logged: nil, beat_error: nil}}
+    {:ok, %{session: session, logged: nil, beat_error: nil, last_beat: nil}}
   end
 
   @impl true
@@ -117,10 +122,17 @@ defmodule BotArmyFitness.SessionServer do
   def handle_call({:state, bpm, now}, _from, state) do
     state = tick(state, bpm, now)
 
+    # A caller that asks without a reading still gets the beat this session holds. "No
+    # bpm in the question" is not "no bpm in the room": the page and the bot reach the
+    # strap by different roads, and the road that was working is the one the bot already
+    # walked. Only a fresh beat is used -- an old number would be a memory wearing the
+    # present tense, which is worse than saying nothing.
+    answered = bpm || fresh_beat(state, now)
+
     {:reply,
      {:ok,
       %{
-        snapshot: Session.snapshot(state.session, now, bpm),
+        snapshot: Session.snapshot(state.session, now, answered),
         finished: state.logged
       }}, state}
   end
@@ -133,8 +145,14 @@ defmodule BotArmyFitness.SessionServer do
   @impl true
   def handle_cast({:beat, bpm, now}, state) do
     state = state |> keep(bpm, now) |> tick(bpm, now)
-    {:noreply, state}
+    {:noreply, %{state | last_beat: %{bpm: bpm, at: now}}}
   end
+
+  defp fresh_beat(%{last_beat: %{bpm: bpm, at: at}}, now)
+       when is_number(bpm) and is_number(at) and now - at <= @beat_fresh_ms,
+       do: bpm
+
+  defp fresh_beat(_state, _now), do: nil
 
   # A beat is kept; a poll is not. `fitness.session.state` also carries a bpm, and appending
   # from there would keep a beat for every look the lens took -- an extra row every few

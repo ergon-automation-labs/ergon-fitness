@@ -310,6 +310,18 @@ defmodule BotArmyFitness.SessionTest do
       assert snap["kind"] == "circuit"
     end
 
+    test "the snapshot carries the whole plan, not just where you are" do
+      # A briefing that names only the blocks it can see in `movement` and `next` warns a
+      # person about two of the things coming. The list is the bot's own, so the page that
+      # is about to start reads the same plan the clock will run.
+      snap = Session.snapshot(circuit(), @t0, 140)
+
+      assert snap["plan"] == ["TGU 5/side", "rest"]
+
+      emom = Session.snapshot(session(), @t0, 140)
+      assert emom["plan"] == ["TGU 5/side", "Plyo 10"]
+    end
+
     test "the EMOM keeps its own shape: two blocks, a minute each" do
       snap = Session.snapshot(session(), @t0 + 61_000, 140)
 
