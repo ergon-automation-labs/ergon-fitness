@@ -305,6 +305,9 @@ defmodule BotArmyFitness.SessionTest do
       assert snap["step"] == 2
       assert snap["of_steps"] == 2
       assert snap["of"] == 3
+      # A page cannot tell a two-block circuit from an EMOM by counting blocks, so the
+      # session says which it is rather than letting the surface guess.
+      assert snap["kind"] == "circuit"
     end
 
     test "the EMOM keeps its own shape: two blocks, a minute each" do
@@ -315,6 +318,7 @@ defmodule BotArmyFitness.SessionTest do
       assert snap["of_steps"] == 2
       assert snap["left_s"] == 59
       assert snap["movement"] == "Plyo 10"
+      assert snap["kind"] == "emom"
     end
 
     test "a routine titles itself as one" do

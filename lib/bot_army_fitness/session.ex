@@ -474,6 +474,10 @@ defmodule BotArmyFitness.Session do
       "session_id" => s.id,
       "minutes" => s.minutes,
       "zone" => %{"lo" => s.lo, "hi" => s.hi},
+      # Whether this is a cycle of blocks or two movements alternating. The page cannot
+      # infer it: a two-block circuit and an EMOM both report `of_steps: 2`, and a page
+      # that guessed would call a routine a metronome.
+      "kind" => if(s.steps, do: "circuit", else: "emom"),
       "round" => round(s, now),
       "of" => rounds(s),
       "step" => here["step"],
