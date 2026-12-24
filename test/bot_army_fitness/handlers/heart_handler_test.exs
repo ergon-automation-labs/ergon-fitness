@@ -94,6 +94,36 @@ defmodule BotArmyFitness.Handlers.HeartHandlerTest do
     assert HeartHandler.required_fields("fitness.heart.keep") == []
   end
 
+  describe "handle_backfill/1 -- the beats a phone held" do
+    test "a batch larger than a call is refused whole, and says the number" do
+      # Trimmed batches would delete beats the caller still holds: it is the only copy.
+      beats = for n <- 1..301, do: %{"bpm" => 72, "at" => 1_798_131_000 + n / 10}
+
+      reply =
+        decode(
+          HeartHandler.handle_backfill(request("fitness.heart.backfill", %{"beats" => beats}))
+        )
+
+      assert reply["ok"] == false
+      assert reply["code"] == "validation_error"
+      assert reply["error"] =~ "at most 300"
+      assert reply["error"] =~ "nothing was kept"
+    end
+
+    test "a payload that is not a batch is named, not read as empty" do
+      reply =
+        decode(HeartHandler.handle_backfill(request("fitness.heart.backfill", %{"beats" => %{}})))
+
+      assert reply["ok"] == false
+      assert reply["code"] == "validation_error"
+      assert reply["error"] =~ "beats must be a list of beats"
+    end
+
+    test "the door says it needs a batch" do
+      assert HeartHandler.required_fields("fitness.heart.backfill") == ["beats"]
+    end
+  end
+
   defp request(subject, payload) do
     %{
       "event" => subject,

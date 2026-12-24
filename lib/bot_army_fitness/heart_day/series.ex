@@ -47,8 +47,43 @@ defmodule BotArmyFitness.HeartDay.Series do
 
   def keep(_tenant_id, _sample), do: {:error, :bad_sample}
 
+  @doc """
+  Keep a batch of beats in one statement, and answer how many rows were **new**.
+
+  The rows are the same rows `keep/2` writes, with the same `(tenant_id, at)` key and the
+  same `on_conflict: :nothing`, so a beat that arrives both live and from the phone's queue
+  is one row and the second arrival is a no-op rather than a second measurement.
+
+  `insert_all` is one statement on purpose: a queue that flushes after a day out sends
+  hundreds of beats, and a row at a time would be hundreds of round trips through the
+  cluster for a number that is already historical.
+
+  Two beats in one batch with the same instant are the same row, so the second is dropped
+  here rather than by the index -- and the caller is told how many were new, which is the
+  only way it can know what the store actually took.
+  """
+  @spec keep_all(String.t(), [map()]) :: {:ok, non_neg_integer()} | {:error, term()}
+  def keep_all(tenant_id, samples) when is_list(samples) do
+    if running?() do
+      rows = samples |> Enum.uniq_by(& &1.at) |> Enum.map(&row(tenant_id, &1))
+      # Ecto answers `{count, nil}` for `insert_all` with `:nothing`; older versions answered
+      # a `%{num_rows: n}` map, so both shapes are read rather than pinned to a minor.
+      kept = inserted(SeriesRepo.insert_all(@table, rows, on_conflict: :nothing))
+      {:ok, kept}
+    else
+      {:error, :not_running}
+    end
+  rescue
+    e ->
+      Logger.warning("heart day: keep_all refused -- #{Exception.message(e)}")
+      {:error, {:series_error, Exception.message(e)}}
+  end
+
   # One row, built in one place: the store edge is where a uuid is checked and where the
   # optional columns keep their absence (`nil`) instead of being filled with a zero.
+  defp inserted(%{num_rows: n}), do: n
+  defp inserted({n, _returning}) when is_integer(n), do: n
+
   defp row(tenant_id, sample) do
     %{
       tenant_id: uuid!(tenant_id),

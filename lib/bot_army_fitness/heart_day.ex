@@ -43,11 +43,20 @@ defmodule BotArmyFitness.HeartDay do
   `at` is **epoch seconds** as the strap's wearer's phone sends it (`"at": 1766...`,
   fractional), and a message without one is stamped with now -- a beat that cannot say
   when it happened is still a heartbeat, and dropping it would lose the number entirely.
+
+  ## A reading from the phone's own queue must say when it happened
+
+  `:require_at` is the option a backfill passes: a live beat that cannot say when it
+  happened is stamped with now, because it *is* now, but a beat the phone held while it had
+  no signal is from a run this morning, and filing it under the moment it arrived would move
+  a run into the afternoon. A backfilled beat with no readable instant is refused instead.
   """
-  @spec sample(map()) :: {:ok, map()} | {:error, atom()}
-  def sample(payload) when is_map(payload) do
+  @spec sample(map(), keyword()) :: {:ok, map()} | {:error, atom()}
+  def sample(payload, opts \\ [])
+
+  def sample(payload, opts) when is_map(payload) do
     with {:ok, bpm} <- bpm(payload["bpm"]),
-         {:ok, at} <- at(payload["at"]),
+         {:ok, at} <- at(payload["at"], opts),
          {:ok, contact} <- contact(payload["contact"]) do
       {:ok,
        %{
@@ -60,7 +69,7 @@ defmodule BotArmyFitness.HeartDay do
     end
   end
 
-  def sample(_payload), do: {:error, :not_a_map}
+  def sample(_payload, _opts), do: {:error, :not_a_map}
 
   # `0` is a strap on a table. A string is a JSON body that lost its type somewhere; it is
   # read rather than refused, because refusing it would drop a beat over the spelling.
@@ -71,6 +80,26 @@ defmodule BotArmyFitness.HeartDay do
   defp at(n) when is_number(n) and n > 0, do: {:ok, from_epoch(n)}
   defp at(text) when is_binary(text), do: at(parse_float(text))
   defp at(_), do: {:ok, DateTime.utc_now() |> DateTime.truncate(:millisecond)}
+
+  # `at/1` stamps "now" for anything it cannot read, which is right for a beat arriving on
+  # the bus and wrong for one the phone kept: a queue flushed after a day out would file a
+  # morning run under the minute the signal came back.
+  defp at(value, opts) do
+    if require_at?(opts) and not timestamp?(value) do
+      {:error, :no_instant}
+    else
+      at(value)
+    end
+  end
+
+  defp require_at?(opts), do: Keyword.get(opts, :require_at, false)
+
+  defp timestamp?(n) when is_number(n), do: n > 0
+
+  defp timestamp?(text) when is_binary(text),
+    do: is_number(parse_float(text))
+
+  defp timestamp?(_), do: false
 
   # Absent contact is not "not on a body": a strap that does not report contact is a strap
   # whose beats all count. Only an explicit `false` stops a beat.

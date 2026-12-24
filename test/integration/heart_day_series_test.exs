@@ -134,6 +134,33 @@ defmodule BotArmyFitness.HeartDaySeriesIntegrationTest do
     assert {:ok, 3} = Series.rows(@tenant, @date)
   end
 
+  test "a batch is written as the same rows, and a beat that arrives twice is one row" do
+    # The shape the phone's queue sends: valid beats beside one that is not a measurement,
+    # and every one of them also arriving live. `kept` is what the store did not have, and
+    # `known` is what it already did -- the count the Nova deletes on.
+    t0 = instant(at(9))
+
+    beats = [
+      %{"bpm" => 71, "at" => epoch(t0), "source" => "nova", "rr_ms" => [840]},
+      %{"bpm" => 73, "at" => epoch(DateTime.add(t0, 1, :second)), "source" => "nova"},
+      %{"bpm" => 0, "at" => epoch(DateTime.add(t0, 2, :second))}
+    ]
+
+    {samples, refused} = BotArmyFitness.HeartBackfill.take(beats)
+    assert refused == 1
+
+    assert {:ok, 2} = Series.keep_all(@tenant, samples)
+    assert {:ok, 2} = Series.rows(@tenant, @date)
+
+    # The queue flushes again after a dropped connection: nothing is doubled.
+    assert {:ok, 0} = Series.keep_all(@tenant, samples)
+    assert {:ok, 2} = Series.rows(@tenant, @date)
+
+    # And the same beats arriving live, through the single-row door, are the same rows.
+    assert :ok = keep(t0, 71, [840])
+    assert {:ok, 2} = Series.rows(@tenant, @date)
+  end
+
   test "the release task finds the series migrations and runs them" do
     # The shared runner only looks in `priv/repo/migrations`, so before 2026-12-24 the
     # series cluster was never migrated by a deploy: `hr_samples` existed because it had
@@ -150,6 +177,9 @@ defmodule BotArmyFitness.HeartDaySeriesIntegrationTest do
   end
 
   defp at(hour, minute \\ 0), do: hour * 3600 + minute * 60
+
+  # The wire's `at`: epoch seconds, fractional, as the phone sends it.
+  defp epoch(%DateTime{} = at), do: DateTime.to_unix(at, :millisecond) / 1000
 
   defp keep(at, bpm, rr) do
     {:ok, sample} =

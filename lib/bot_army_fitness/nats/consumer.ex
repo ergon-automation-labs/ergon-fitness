@@ -177,6 +177,12 @@ defmodule BotArmyFitness.NATS.Consumer do
       description: "Delete an all-day window, both ends required, and answer how many rows went"
     },
     %{
+      subject: "fitness.heart.backfill",
+      type: :request_reply,
+      description:
+        "The beats a phone kept while it was out of range: same rows and same idempotency as the live beat, and an ok only after the rows are committed"
+    },
+    %{
       subject: "fitness.lens.greeting",
       type: :request_reply,
       description:
@@ -658,6 +664,12 @@ defmodule BotArmyFitness.NATS.Consumer do
         publish_reply(
           nats_msg.reply_to,
           BotArmyFitness.Handlers.HeartHandler.handle_forget(message)
+        )
+
+      "fitness.heart.backfill" ->
+        publish_reply(
+          nats_msg.reply_to,
+          BotArmyFitness.Handlers.HeartHandler.handle_backfill(message)
         )
 
       "fitness.workout.plan.generate" ->

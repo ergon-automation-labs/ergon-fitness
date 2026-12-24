@@ -12,6 +12,9 @@ defmodule BotArmyFitness.Handlers.HeartHandler do
       `0`.
     * `fitness.heart.forget` -- delete a window, both ends required. It answers how many
       rows went, because "I deleted it" without a count is a claim nobody can check.
+    * `fitness.heart.backfill` -- the beats a phone kept while it was out of range. It
+      answers `received`, `kept`, `known` and `refused`, and it answers `ok` **only after
+      the rows are committed**, because the phone deletes what it is told the store took.
 
   ## Why the pause is not a lens setting
 
@@ -28,7 +31,7 @@ defmodule BotArmyFitness.Handlers.HeartHandler do
   require Logger
 
   alias BotArmyFitness.HeartDay.Series
-  alias BotArmyFitness.{HeartKeep, HouseholdDay}
+  alias BotArmyFitness.{HeartBackfill, HeartKeep, HouseholdDay}
   alias BotArmyLibraryCore.Tenant
   alias BotArmyLibraryRuntime.NATS.Reply
   alias BotArmyLibraryRuntime.NATS.Requirements
@@ -36,7 +39,8 @@ defmodule BotArmyFitness.Handlers.HeartHandler do
   @requires %{
     "fitness.heart.keep" => [],
     "fitness.heart.day" => [],
-    "fitness.heart.forget" => ["from", "to"]
+    "fitness.heart.forget" => ["from", "to"],
+    "fitness.heart.backfill" => ["beats"]
   }
 
   @doc "The fields each verb cannot answer without."
@@ -125,6 +129,82 @@ defmodule BotArmyFitness.Handlers.HeartHandler do
         )
     end
   end
+
+  @doc """
+  Keep the beats a phone held while it could not reach the house.
+
+  Three answers, and each means something different to a caller that is holding the only
+  copy of a day:
+
+    * `ok` with counts -- the rows are committed. Delete those beats.
+    * `ok` with `kept: 0` and `"paused": true` -- keeping is off, so they were dropped on
+      purpose. Delete them too; hoarding a day she asked us not to keep is not kinder.
+    * an error -- the store could not be written. **Keep them** and try again.
+
+  A beat that is not a measurement is counted in `refused` and never fails the batch: one
+  bad row must not block a queue of three hundred behind it. The batch itself is refused
+  whole when it is too large, because trimming it would delete beats the caller still has.
+  """
+  def handle_backfill(message) do
+    body = payload(message)
+    tenant_id = tenant(body)
+
+    case beats(body["beats"]) do
+      {:ok, list} ->
+        backfill(tenant_id, list)
+
+      {:error, :too_many} ->
+        Reply.error(
+          "a backfill carries at most #{HeartBackfill.max_beats()} beats; nothing was kept",
+          :validation_error
+        )
+
+      :error ->
+        Reply.error(
+          "beats must be a list of beats, not #{inspect(body["beats"])}",
+          :validation_error
+        )
+    end
+  end
+
+  defp backfill(tenant_id, beats) do
+    case HeartKeep.on?(tenant_id) do
+      {:ok, true} ->
+        commit(tenant_id, beats)
+
+      {:ok, false} ->
+        # Dropped rather than hoarded: a pause that only pauses the live path is not a pause.
+        # `paused` is said out loud so the count reads as a decision, not a loss.
+        Reply.ok(Map.put(HeartBackfill.answer(length(beats), 0, 0), "paused", true))
+
+      # A switch that cannot be read must not answer `ok`: the caller would delete a day of
+      # beats because the database blinked.
+      {:error, why} ->
+        unavailable(why)
+    end
+  end
+
+  defp commit(tenant_id, beats) do
+    {samples, refused} = HeartBackfill.take(beats)
+    received = length(beats)
+
+    case samples do
+      [] ->
+        Reply.ok(HeartBackfill.answer(received, 0, refused))
+
+      samples ->
+        case Series.keep_all(tenant_id, samples) do
+          {:ok, kept} -> Reply.ok(HeartBackfill.answer(received, kept, refused))
+          {:error, why} -> unavailable(why)
+        end
+    end
+  end
+
+  defp beats(list) when is_list(list) do
+    if length(list) > HeartBackfill.max_beats(), do: {:error, :too_many}, else: {:ok, list}
+  end
+
+  defp beats(_other), do: :error
 
   # ----------------------------------------------------------------------------
   # reading what a caller sent
