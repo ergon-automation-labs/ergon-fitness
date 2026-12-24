@@ -151,6 +151,20 @@ defmodule BotArmyFitness.Handlers.CoachTodayHandlerTest do
       assert reply["code"] == "validation_error"
       assert reply["error"] =~ "home, louiza"
     end
+
+    test "a caller that names no room asks the store for home, never for nil" do
+      # Measured on air: a `nil` place reached the store's query, Ecto refused to compare a
+      # field with nil, and `fitness.session.start` silently fell back to a session with no
+      # plan at all. The room is normalised here, where every caller passes.
+      expect(BotArmyFitness.GearSetupStoreMock, :get, fn _tenant, "home" -> {:ok, "floor"} end)
+
+      expect(BotArmyFitness.GearSetupStoreMock, :equipment, fn _tenant, "home" ->
+        {:ok, nil}
+      end)
+
+      assert {:ok, planned} = CoachTodayHandler.session(@tenant, Coach.rotation_anchor(), nil)
+      assert planned["place"] == "home"
+    end
   end
 
   describe "handle_today/1" do

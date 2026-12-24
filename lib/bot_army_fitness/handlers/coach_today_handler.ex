@@ -88,9 +88,8 @@ defmodule BotArmyFitness.Handlers.CoachTodayHandler do
     # day and the session of another.
     date = HouseholdDay.today()
 
-    with {:ok, place} <- place(body),
-         {:ok, days} when is_integer(days) and days >= 0 <- days_trained(),
-         {:ok, planned} <- session(tenant_id, date, place) do
+    with {:ok, days} when is_integer(days) and days >= 0 <- days_trained(),
+         {:ok, planned} <- session(tenant_id, date, body["place"]) do
       Reply.ok(%{
         "rotation" => %{
           "length" => Coach.session_count(),
@@ -137,7 +136,8 @@ defmodule BotArmyFitness.Handlers.CoachTodayHandler do
   a read that failed -- a session for a room this bot cannot see is a guess.
   """
   def session(tenant_id, %Date{} = date, place) do
-    with session when is_map(session) <- Coach.owed_on(date),
+    with {:ok, place} <- named_place(place),
+         session when is_map(session) <- Coach.owed_on(date),
          {:ok, history} <- history(tenant_id, session),
          {:ok, position} <- gear_position(tenant_id, place),
          {:ok, checked} <- equipment(tenant_id, place) do
@@ -156,21 +156,18 @@ defmodule BotArmyFitness.Handlers.CoachTodayHandler do
     end
   end
 
-  # A door that cannot name a place may still ask: `nil` is the room the gear store has
-  # always answered for, and it is `home`. A place this bot does not know is refused rather
-  # than defaulted -- a session for the wrong room is a room's worth of wrong movements.
-  defp place(body) do
-    case body["place"] do
-      nil ->
-        {:ok, "home"}
+  # One rule for every caller, because the store cannot answer for `nil`: its query compares
+  # `place` with `nil`, which Ecto refuses as an unsafe comparison (measured on air, 0.21.2 --
+  # the plan was never built and the reason was buried behind "starting the clock alone").
+  # `nil` was always the room the gear store answered for, and it is `home`; a place this bot
+  # does not know is refused rather than defaulted, because a session for the wrong room is a
+  # room's worth of wrong movements.
+  defp named_place(nil), do: {:ok, "home"}
 
-      place when is_binary(place) ->
-        if Gear.place?(place), do: {:ok, place}, else: {:error, :bad_place}
+  defp named_place(place) when is_binary(place),
+    do: if(Gear.place?(place), do: {:ok, place}, else: {:error, :bad_place})
 
-      _ ->
-        {:error, :bad_place}
-    end
-  end
+  defp named_place(_), do: {:error, :bad_place}
 
   # The day count and the history both come from stores, and both are wrapped: every
   # fitness subscription rides on one consumer process, so a raise here would stop
