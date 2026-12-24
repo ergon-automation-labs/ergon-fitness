@@ -78,7 +78,7 @@ defmodule BotArmyFitness.TimedPlan do
       ends = Enum.min([@max_end_minutes, max(@min_end_minutes, round(minutes / @warmup_share))])
       work_minutes = minutes - ends * 2
 
-      with {:ok, cycle} <- cycle(moves, work_minutes) do
+      with {:ok, round, cycle} <- cycle(moves, work_minutes) do
         {:ok,
          %{
            "title" => title(session, minutes),
@@ -87,7 +87,9 @@ defmodule BotArmyFitness.TimedPlan do
            "zone" => %{"lo" => lo, "hi" => hi},
            "place" => place,
            "provenance" => "default",
-           "moves" => Enum.map(moves, & &1["label"]),
+           # The movements the plan actually holds, which is not always every movement the
+           # room allows: a ten-minute session does four of them, and the answer must say so.
+           "moves" => Enum.map(round, & &1["label"]),
            "steps" => warmup_steps(ends, lo) ++ cycle ++ cooldown_steps(ends, lo)
          }}
       end
@@ -155,15 +157,33 @@ defmodule BotArmyFitness.TimedPlan do
 
     cond do
       n * (@work_seconds + @rest_seconds) <= work_s ->
-        {:ok, cycle_steps(moves, @work_seconds, @rest_seconds)}
+        {:ok, moves, cycle_steps(moves, @work_seconds, @rest_seconds)}
 
       n * (@tight_work_seconds + @tight_rest_seconds) <= work_s ->
-        {:ok, cycle_steps(moves, @tight_work_seconds, @tight_rest_seconds)}
+        {:ok, moves, cycle_steps(moves, @tight_work_seconds, @tight_rest_seconds)}
 
-      # A cycle that does not fit cannot start: the cool-down would open mid-block and the
-      # session would end before one round of the plan was offered.
+      # The clock decides how many movements a round holds. A ten-minute session cannot do
+      # six movements with rests between them: at the tight shape a round of six needs six
+      # minutes and the work window is four. Refusing the whole plan there was a plan that
+      # never shipped -- measured on air, 2026-12-24, `fitness.session.start {"minutes":10}`
+      # answered `steps: null` because her coach card has six slots. So the round takes as
+      # many of the coach's movements, in the coach's order, as the window can hold, and the
+      # answer's own `moves` names them: nothing is invented and nothing is hidden.
       true ->
-        {:error, :work_window_too_short}
+        round(work_s, moves)
+    end
+  end
+
+  # Two movements is the floor, because one movement is a timer; below that the session is
+  # its own warm-up and there is no plan to offer.
+  defp round(work_s, moves) do
+    fits = div(work_s, @tight_work_seconds + @tight_rest_seconds)
+
+    if fits >= 2 do
+      round = Enum.take(moves, fits)
+      {:ok, round, cycle_steps(round, @tight_work_seconds, @tight_rest_seconds)}
+    else
+      {:error, :work_window_too_short}
     end
   end
 
