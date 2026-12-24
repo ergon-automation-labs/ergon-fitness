@@ -18,6 +18,10 @@ defmodule BotArmyFitness.Schemas.GearSetup do
 
   schema "gear_setups" do
     field(:tenant_id, Ecto.UUID)
+    # Which room this row is about. The cable position and the equipment list are both
+    # facts about a place, so the row is keyed by the place: one house can be a floor day
+    # at home and a kettlebell day at her wife's, and it is the same woman.
+    field(:place, :string, default: "home")
     field(:maxpro, :string)
     field(:equipment, {:array, :string})
 
@@ -27,10 +31,11 @@ defmodule BotArmyFitness.Schemas.GearSetup do
   @doc false
   def changeset(gear_setup, attrs) do
     gear_setup
-    |> cast(attrs, [:tenant_id, :maxpro, :equipment])
+    |> cast(attrs, [:tenant_id, :place, :maxpro, :equipment])
     |> validate_required([:tenant_id, :maxpro])
+    |> validate_inclusion(:place, Gear.places())
     |> validate_inclusion(:maxpro, Gear.positions())
     |> validate_subset(:equipment, ExerciseCatalog.equipment_values())
-    |> unique_constraint(:tenant_id)
+    |> unique_constraint([:tenant_id, :place])
   end
 end

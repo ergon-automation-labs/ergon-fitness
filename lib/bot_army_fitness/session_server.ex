@@ -244,6 +244,14 @@ defmodule BotArmyFitness.SessionServer do
   # from the polls that landed inside the window, which is a measurement of the page's
   # refresh rate, not of the workout. Where the two disagree, the disagreement is said out
   # loud once: a number that quietly changes its meaning is worse than a wrong one.
+  defp measured(summary, %{steps: steps} = _session) when is_list(steps) do
+    # A phased plan counts only its work steps, and the beats' own interval count is the
+    # whole session -- warm-up and cool-down included. Substituting it would put the
+    # warm-up back into a number that was deliberately taken out of it, so the polled
+    # count stands and the beats are not consulted.
+    summary
+  end
+
   defp measured(summary, session) do
     polled = summary["zone_s"] || 0
 

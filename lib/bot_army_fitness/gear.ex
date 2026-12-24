@@ -60,6 +60,20 @@ defmodule BotArmyFitness.Gear do
   @spec positions() :: [String.t()]
   def positions, do: @positions
 
+  # The rooms a plan can be built for. `home` is where the MaxPRO and the bars are; the
+  # other is the place with the kettlebell and the floor, and a plan for it must not name a
+  # cable movement the room cannot do. Kept here, beside the position, because both are
+  # facts about the room rather than about a person.
+  @places ~w(home louiza)
+
+  @doc "The rooms a plan can be built for, home first."
+  @spec places() :: [String.t()]
+  def places, do: @places
+
+  @doc "Whether `place` is a room this bot can plan for."
+  @spec place?(term()) :: boolean()
+  def place?(place), do: place in @places
+
   @doc """
   The state of the room, as a plan reads it.
 

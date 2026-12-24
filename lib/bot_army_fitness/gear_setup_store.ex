@@ -31,15 +31,18 @@ defmodule BotArmyFitness.GearSetupStore do
   alias BotArmyFitness.Repo
   alias BotArmyFitness.Schemas.GearSetup
 
+  @home "home"
+
   @doc """
-  The position the cable machine is in, `{:ok, "floor" | "wall"}`.
+  The position the cable machine is in, `{:ok, "floor" | "wall"}`, at `place`.
 
   Raises if the database cannot be read, which is the caller's signal that the room's
-  state is unknown rather than default.
+  state is unknown rather than default. A place that has no row yet is the floor, the
+  same answer a new house gets.
   """
   @impl true
-  def get(tenant_id) when is_binary(tenant_id) do
-    case Repo.get_by(GearSetup, tenant_id: tenant_id) do
+  def get(tenant_id, place \\ @home) when is_binary(tenant_id) do
+    case Repo.get_by(GearSetup, tenant_id: tenant_id, place: place) do
       nil -> {:ok, List.first(Gear.positions())}
       %GearSetup{maxpro: position} when position in ~w(floor wall) -> {:ok, position}
       # A row written before a position existed, or by hand: the rule's own list decides
@@ -55,20 +58,23 @@ defmodule BotArmyFitness.GearSetupStore do
   re-reading it, or `{:error, :bad_position}` for a word the catalog does not know.
   """
   @impl true
-  def put(tenant_id, position)
-      when is_binary(tenant_id) and position in ~w(floor wall) do
+  def put(tenant_id, position, place \\ @home),
+    do: put_position(tenant_id, position, place)
+
+  defp put_position(tenant_id, position, place)
+       when is_binary(tenant_id) and position in ~w(floor wall) and is_binary(place) do
     changeset =
       GearSetup.changeset(
         %GearSetup{id: Ecto.UUID.generate()},
-        %{"tenant_id" => tenant_id, "maxpro" => position}
+        %{"tenant_id" => tenant_id, "place" => place, "maxpro" => position}
       )
 
     case Repo.insert(changeset,
            on_conflict: [set: [maxpro: position, updated_at: now()]],
-           conflict_target: :tenant_id
+           conflict_target: [:tenant_id, :place]
          ) do
       {:ok, %GearSetup{maxpro: written}} ->
-        Logger.info("The cable machine is set up at the #{written}")
+        Logger.info("The cable machine is set up at the #{written} (#{place})")
         {:ok, written}
 
       {:error, changeset} ->
@@ -77,7 +83,7 @@ defmodule BotArmyFitness.GearSetupStore do
     end
   end
 
-  def put(_tenant_id, _position), do: {:error, :bad_position}
+  defp put_position(_tenant_id, _position, _place), do: {:error, :bad_position}
 
   @doc """
   What is around right now, as equipment values, or `nil` when the house has never checked
@@ -87,8 +93,8 @@ defmodule BotArmyFitness.GearSetupStore do
   not be drawn as "everything is here".
   """
   @impl true
-  def equipment(tenant_id) when is_binary(tenant_id) do
-    case Repo.get_by(GearSetup, tenant_id: tenant_id) do
+  def equipment(tenant_id, place \\ @home) when is_binary(tenant_id) do
+    case Repo.get_by(GearSetup, tenant_id: tenant_id, place: place) do
       nil -> {:ok, nil}
       %GearSetup{equipment: equipment} -> {:ok, equipment}
     end
@@ -99,18 +105,26 @@ defmodule BotArmyFitness.GearSetupStore do
   position is never touched by a check-off, and a house with no row yet starts on the floor.
   """
   @impl true
-  def put_equipment(tenant_id, equipment) when is_binary(tenant_id) and is_list(equipment) do
+  def put_equipment(tenant_id, equipment, place \\ @home)
+      when is_binary(tenant_id) and is_list(equipment) do
     changeset =
       GearSetup.changeset(
         %GearSetup{id: Ecto.UUID.generate()},
-        %{"tenant_id" => tenant_id, "maxpro" => List.first(Gear.positions()), "equipment" => equipment}
+        %{
+          "tenant_id" => tenant_id,
+          "place" => place,
+          "maxpro" => List.first(Gear.positions()),
+          "equipment" => equipment
+        }
       )
 
     case Repo.insert(changeset,
            on_conflict: [set: [equipment: equipment, updated_at: now()]],
-           conflict_target: :tenant_id
+           conflict_target: [:tenant_id, :place]
          ) do
-      {:ok, %GearSetup{equipment: written}} -> {:ok, written}
+      {:ok, %GearSetup{equipment: written}} ->
+        {:ok, written}
+
       {:error, changeset} ->
         Logger.error("Failed to record the equipment check-off: #{inspect(changeset.errors)}")
         {:error, :database_error}

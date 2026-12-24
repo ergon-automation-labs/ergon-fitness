@@ -41,9 +41,15 @@ defmodule BotArmyFitness.Handlers.GearSetupHandler do
     %{tenant_id: tenant_id} = Tenant.extract_context(message)
     payload = message["payload"] || message
 
-    case position(payload) do
-      {:ok, position} -> write(tenant_id, position)
-      {:error, :bad_position} -> Reply.error(refusal_sentence(), :bad_position)
+    with {:ok, position} <- position(payload),
+         {:ok, place} <- place(payload) do
+      write(tenant_id, position, place)
+    else
+      {:error, :bad_position} ->
+        Reply.error(refusal_sentence(), :bad_position)
+
+      {:error, :bad_place} ->
+        Reply.error("a place is one of: " <> Enum.join(Gear.places(), ", "), :bad_place)
     end
   rescue
     e ->
@@ -66,10 +72,24 @@ defmodule BotArmyFitness.Handlers.GearSetupHandler do
     if value in Gear.positions(), do: {:ok, value}, else: {:error, :bad_position}
   end
 
-  defp write(tenant_id, position) do
-    case store().put(tenant_id, position) do
+  # The room this position is about. No place means home, the row this door has always
+  # written; a place the bot cannot plan for is refused rather than written.
+  defp place(payload) do
+    case payload["place"] do
+      nil -> {:ok, "home"}
+      place -> if place in Gear.places(), do: {:ok, place}, else: {:error, :bad_place}
+    end
+  end
+
+  defp write(tenant_id, position, place) do
+    written =
+      if place == "home",
+        do: store().put(tenant_id, position),
+        else: store().put(tenant_id, position, place)
+
+    case written do
       {:ok, written} ->
-        Reply.ok(%{"gear" => %{"maxpro" => written}})
+        Reply.ok(%{"gear" => %{"maxpro" => written}, "place" => place})
 
       {:error, :bad_position} ->
         Reply.error(refusal_sentence(), :bad_position)

@@ -24,6 +24,30 @@ defmodule BotArmyFitness.Session do
   nothing either. A laptop that slept did not train, and a strap that fell off did not
   record a body at rest.
 
+  ## Phases
+
+  A step may carry a `kind` -- `"warmup"`, `"work"`, `"rest"`, `"cooldown"` -- and its
+  own `zone`. That is enough to say what a real session looks like without nesting a
+  second tree on the wire:
+
+    * leading `warmup` steps and trailing `cooldown` steps play **once**;
+    * the middle (`work` + `rest`) cycles until the clock reaches the cool-down window;
+    * a step with no `kind` is `work`, so every circuit written before this existed ticks
+      exactly as it did.
+
+  The cool-down **starts** at `minutes` minus its own length, so a session still ends on
+  time. When a rest stretches (see below), the extra time comes out of the cycles that
+  follow it, never out of the cool-down.
+
+  ## A rest that stretches, and no strap means no stretch
+
+  While the current step is a `rest` and the reported heart is over `hi`, the rest gains
+  `#{div(15_000, 1_000)} s` per reading, up to `#{div(120_000, 1_000)} s` for that rest. The
+  session keeps the total in `holds_ms` and counts time against `elapsed - holds_ms`, so the
+  clock you are standing in moves backwards instead of the plan lying about where it is.
+  With no reading (`nil`) there is no stretch at all: a strap that fell off is not a body
+  at rest.
+
   ## When it ends
 
   By the clock. `finish/1` exists for leaving early, and it is not the door the plan
@@ -33,6 +57,16 @@ defmodule BotArmyFitness.Session do
 
   @above_ms 20_000
   @below_ms 30_000
+  # Under the window *during work*, a push is owed sooner than the generic dwell: the
+  # difference between a minute at 125 and a minute at 118 is the difference between the
+  # session and a stretch, and thirty seconds of it is a fifth of a 45-second block.
+  @below_work_ms 10_000
+  # A rest stretches in the reading's own unit -- one sample, one quarter-minute -- and
+  # stops at two minutes, because a rest that can grow without a ceiling is a session that
+  # never ends and a plan that cannot be kept.
+  @hold_step_ms 15_000
+  @max_hold_ms 120_000
+  @kinds ~w(warmup work rest cooldown)
   @cue_hold_ms 12_000
   @cue_gap_ms 25_000
   # A gap longer than a minute is not credited at all -- the honesty of a score depends on
@@ -47,7 +81,13 @@ defmodule BotArmyFitness.Session do
   # A routine is a cycle of blocks, not a list of everything you will do. Twelve steps is
   # already more than a person can hold in their head, which is the only reason this
   # surface exists; a block longer than five minutes is a workout, not a step.
+  # Twelve is what a *cycle* may hold -- a person cannot keep more than that in her head,
+  # which is the only reason this surface exists. A phased plan adds a warm-up and a
+  # cool-down around that cycle, so the whole list gets more room while the part she has to
+  # remember is unchanged.
+  # The cycle's own cap, and the cap on the whole list once the once-only ends are added.
   @max_steps 12
+  @max_steps_total 24
   @max_step_seconds 300
 
   # The score reaches zero where the strip on the lens stops drawing: the same 20 bpm
@@ -74,7 +114,11 @@ defmodule BotArmyFitness.Session do
     :tenant_id,
     :user_id,
     :date,
+    :place,
     zone_ms: 0,
+    holds_ms: 0,
+    hold_ms: 0,
+    hold_ref: nil,
     quality_ms: 0,
     last_tick: nil,
     above_since: nil,
@@ -113,6 +157,7 @@ defmodule BotArmyFitness.Session do
          steps: steps,
          a: field(params, :a),
          b: field(params, :b),
+         place: field(params, :place),
          title: field(params, :title),
          tenant_id: field(params, :tenant_id),
          user_id: field(params, :user_id),
@@ -136,10 +181,12 @@ defmodule BotArmyFitness.Session do
   defp steps(other), do: {:error, "steps must be a list, not #{inspect(other)}"}
 
   defp steps([], acc) do
-    if length(acc) > @max_steps do
-      {:error, "a routine is at most #{@max_steps} steps"}
+    acc = Enum.reverse(acc)
+
+    if length(acc) > @max_steps_total do
+      {:error, "a routine is at most #{@max_steps_total} steps, including its ends"}
     else
-      {:ok, Enum.reverse(acc)}
+      check_cycle(acc)
     end
   end
 
@@ -150,21 +197,116 @@ defmodule BotArmyFitness.Session do
     if not is_binary(name) or String.trim(name) == "" do
       {:error, "step #{i + 1} needs a name"}
     else
-      case pos_int(seconds) do
-        {:ok, seconds} when seconds <= @max_step_seconds ->
-          steps(rest, [%{"name" => String.trim(name), "seconds" => seconds} | acc])
+      with {:ok, seconds} <- step_seconds(seconds, i),
+           {:ok, kind} <- step_kind(step, i),
+           {:ok, zone} <- step_zone(step, i) do
+        entry =
+          %{"name" => String.trim(name), "seconds" => seconds}
+          |> put_unless_nil("kind", kind)
+          |> put_unless_nil("zone", zone)
 
-        {:ok, _} ->
-          {:error, "step #{i + 1} is longer than #{div(@max_step_seconds, 60)} minutes"}
-
-        {:error, _} ->
-          {:error, "step #{i + 1} needs a length in seconds"}
+        steps(rest, [entry | acc])
       end
     end
   end
 
   defp steps([{step, i} | _rest], _acc),
     do: {:error, "step #{i + 1} must be a map, not #{inspect(step)}"}
+
+  # Two caps, because they bound different things: twelve blocks are as many as a person
+  # holds in her head, and that is the *cycle* -- the warm-up and cool-down that play once
+  # are extra room on the list, not extra things to remember.
+  defp check_cycle(acc) do
+    cond do
+      length(regions(acc).cycle) > @max_steps ->
+        {:error, "a routine is at most #{@max_steps} steps"}
+
+      work?(acc) or not phased?(acc) ->
+        {:ok, acc}
+
+      true ->
+        # A plan made only of a warm-up and a cool-down would tick a person through two
+        # edges and no workout. Refused, because the alternative is a session that scores
+        # zero by construction and nobody can tell until it is over.
+        {:error, "a plan with a warm-up or a cool-down needs a work step too"}
+    end
+  end
+
+  defp step_seconds(seconds, i) do
+    case pos_int(seconds) do
+      {:ok, seconds} when seconds <= @max_step_seconds ->
+        {:ok, seconds}
+
+      {:ok, _} ->
+        {:error, "step #{i + 1} is longer than #{div(@max_step_seconds, 60)} minutes"}
+
+      {:error, _} ->
+        {:error, "step #{i + 1} needs a length in seconds"}
+    end
+  end
+
+  # A step without a kind is a work step. That single default is what keeps every circuit
+  # written before phases existed ticking byte-identically: no `kind` anywhere means no
+  # warm-up, no cool-down, and a cycle of every block.
+  defp step_kind(step, i) do
+    case Map.get(step, "kind") || Map.get(step, :kind) do
+      nil ->
+        {:ok, nil}
+
+      kind when kind in @kinds ->
+        {:ok, kind}
+
+      other ->
+        {:error,
+         "step #{i + 1}'s kind must be one of #{Enum.join(@kinds, ", ")}, not #{inspect(other)}"}
+    end
+  end
+
+  defp step_zone(step, i) do
+    case Map.get(step, "zone") || Map.get(step, :zone) do
+      nil ->
+        {:ok, nil}
+
+      z ->
+        case zone(z) do
+          {:ok, {lo, hi}} -> {:ok, %{"lo" => lo, "hi" => hi}}
+          {:error, why} -> {:error, "step #{i + 1}: #{why}"}
+        end
+    end
+  end
+
+  defp put_unless_nil(map, _key, nil), do: map
+  defp put_unless_nil(map, key, value), do: Map.put(map, key, value)
+
+  @doc """
+  Whether this plan has a warm-up, a cool-down, or both.
+
+  The one question a caller must ask before comparing two `zone_s` numbers: a phased plan
+  counts only its work steps, and a plan without phases counts all of itself.
+  """
+  def phased?(%__MODULE__{steps: steps}), do: phased?(steps)
+  def phased?(steps) when is_list(steps), do: Enum.any?(steps, &(&1["kind"] != nil))
+  def phased?(_), do: false
+
+  defp work?(steps), do: Enum.any?(steps, &(kind_of(&1) == "work"))
+
+  @doc false
+  # A step with no kind is work: the default lives in one function so the timeline, the
+  # score and the refusal cannot disagree about which blocks count.
+  def kind_of(%{"kind" => kind}) when is_binary(kind), do: kind
+  def kind_of(_), do: "work"
+
+  @doc false
+  # The plan in its three regions. A warm-up plays once, a cool-down plays once, and the
+  # middle cycles -- and the middle is where the clock counts, so a warm-up cannot repeat
+  # until the session is over (which is what `rem(elapsed, cycle_s)` used to do to it).
+  def regions(steps) when is_list(steps) do
+    {prelude, rest} = Enum.split_while(steps, &(kind_of(&1) == "warmup"))
+    # Read from the end: the leading run of cool-downs *in the reversed list* is the
+    # trailing run of the plan, and what is left of the reversed list is the middle.
+    {coda, body} = rest |> Enum.reverse() |> Enum.split_while(&(kind_of(&1) == "cooldown"))
+    %{prelude: prelude, cycle: Enum.reverse(body), coda: Enum.reverse(coda)}
+  end
 
   defp zone(%{"lo" => lo, "hi" => hi}), do: zone([lo, hi])
   defp zone(%{lo: lo, hi: hi}), do: zone([lo, hi])
@@ -218,20 +360,32 @@ defmodule BotArmyFitness.Session do
   def elapsed_ms(%__MODULE__{started_at: started}, now), do: max(0, now - started)
 
   @doc """
+  Where the plan thinks it is: the clock minus the rests that stretched.
+
+  A stretched rest is time the plan did not spend, so the plan's own position stands still
+  while the rest grows. Counting against `elapsed - holds_ms` is what makes the extra
+  seconds come out of the cycles that follow rather than out of the cool-down.
+  """
+  def plan_ms(%__MODULE__{} = s, now), do: max(0, elapsed_ms(s, now) - s.holds_ms)
+
+  @doc """
   Which round of the plan this is, 1-based, capped at the last one.
 
   A round is a minute of an EMOM and one pass of the cycle when the plan has steps, so
   a 90-second circuit reports round 3 rather than a minute number nothing in it lines up
-  with.
+  with. A warm-up and a cool-down are not rounds: they happen once, before and after.
   """
   def round(%__MODULE__{steps: steps} = s, now) when is_list(steps),
-    do: min(rounds(s), div(elapsed_ms(s, now), cycle_ms(steps)) + 1)
+    do: min(rounds(s), div(cycle_into_ms(s, plan_ms(s, now)), cycle_ms(steps)) + 1)
 
   def round(%__MODULE__{} = s, now), do: min(s.minutes, div(elapsed_ms(s, now), 60_000) + 1)
 
-  @doc "How many rounds the plan holds: the minutes, or how many full cycles fit in them."
+  @doc """
+  How many rounds the plan holds: the minutes, or how many full cycles fit in the work
+  window (the plan minus its once-only ends).
+  """
   def rounds(%__MODULE__{steps: steps} = s) when is_list(steps),
-    do: max(1, div(s.minutes * 60_000, cycle_ms(steps)))
+    do: max(1, div(work_window_ms(s), cycle_ms(steps)))
 
   def rounds(%__MODULE__{} = s), do: s.minutes
 
@@ -239,24 +393,29 @@ defmodule BotArmyFitness.Session do
   def left_s(%__MODULE__{} = s, now), do: step(s, now)["left_s"]
 
   @doc """
-  Which block you are in: `step`, `of_steps`, its `name`, the `next` one, and `left_s`.
+  Which block you are in: `step`, `of_steps`, its `name`, the `next` one, and `left_s`,
+  plus its `kind` and its `zone` when it has one.
 
   Without steps this is the EMOM the plan has always been -- two movements, a minute each,
-  alternating. With steps it is the cycle they describe. One function, because a surface
-  that asks "what am I doing" must not have to know which kind of plan it is holding.
+  alternating. With steps it is the region the plan is in: the warm-up, the cycling middle,
+  or the cool-down. One function, because a surface that asks "what am I doing" must not
+  have to know which kind of plan it is holding.
   """
   def step(%__MODULE__{steps: steps} = s, now) when is_list(steps) do
-    into = rem(div(elapsed_ms(s, now), 1_000), cycle_s(steps))
-    {index, left} = position(steps, into)
-    current = Enum.at(steps, index)
-    next = Enum.at(steps, rem(index + 1, length(steps)))
+    {region, into} = segment(s, steps, plan_ms(s, now))
+    {index, left} = position(region, into)
+    current = Enum.at(region, index)
+    next = Enum.at(region, rem(index + 1, length(region)))
 
     %{
       "step" => index + 1,
-      "of_steps" => length(steps),
+      "of_steps" => length(region),
       "name" => current["name"],
       "next" => next["name"],
-      "left_s" => left
+      "left_s" => left,
+      "kind" => kind_of(current),
+      "next_kind" => kind_of(next),
+      "zone" => current["zone"]
     }
   end
 
@@ -268,23 +427,65 @@ defmodule BotArmyFitness.Session do
       "of_steps" => 2,
       "name" => movement(s.a, s.b, r),
       "next" => movement(s.a, s.b, r + 1),
-      "left_s" => 60 - rem(div(elapsed_ms(s, now), 1_000), 60)
+      "left_s" => 60 - rem(div(elapsed_ms(s, now), 1_000), 60),
+      "kind" => "work",
+      "next_kind" => "work",
+      "zone" => nil
     }
   end
 
-  defp position(steps, into) do
-    steps
-    |> Enum.reduce_while({0, 0}, fn %{"seconds" => seconds}, {index, at} ->
-      if into < at + seconds do
-        {:halt, {index, at + seconds - into}}
-      else
-        {:cont, {index + 1, at + seconds}}
-      end
-    end)
+  # The plan's three regions, and where `into` falls in them. The cool-down **starts** at
+  # `minutes` minus its length, so the work cycles stop there rather than running past the
+  # end of the session: a cooldown that begins after the clock ran out is not a cooldown.
+  defp segment(s, steps, into) do
+    %{prelude: prelude, cycle: cycle, coda: coda} = regions(steps)
+    prelude_ms = sum_ms(prelude)
+    coda_ms = sum_ms(coda)
+    coda_start = max(prelude_ms, s.minutes * 60_000 - coda_ms)
+
+    cond do
+      prelude != [] and into < prelude_ms ->
+        {prelude, into}
+
+      coda != [] and into >= coda_start ->
+        # Clamped rather than trusted: a plan that has been held into overtime still ends
+        # on its last cool-down block instead of running off the list.
+        {coda, min(into - coda_start, max(coda_ms - 1, 0))}
+
+      true ->
+        cycle = if cycle == [], do: steps, else: cycle
+        {cycle, rem(max(into - prelude_ms, 0), max(sum_ms(cycle), 1))}
+    end
   end
 
-  defp cycle_s(steps), do: steps |> Enum.map(& &1["seconds"]) |> Enum.sum()
-  defp cycle_ms(steps), do: cycle_s(steps) * 1_000
+  # How far into the cycling middle we are: past the warm-up and past however many whole
+  # cycles have already played.
+  defp cycle_into_ms(s, into) do
+    prelude_ms = sum_ms(regions(s.steps).prelude)
+    max(into - prelude_ms, 0)
+  end
+
+  # The minutes the cycle has to fill: the plan minus the ends that happen once.
+  defp work_window_ms(%__MODULE__{steps: steps} = s) do
+    %{prelude: prelude, coda: coda} = regions(steps)
+    max(s.minutes * 60_000 - sum_ms(prelude) - sum_ms(coda), 1_000)
+  end
+
+  defp position(region, into) do
+    region
+    |> Enum.reduce_while({0, 0}, fn %{"seconds" => seconds}, {index, at} ->
+      if into < at + seconds * 1_000 do
+        {:halt, {index, div(at + seconds * 1_000 - into + 999, 1_000)}}
+      else
+        {:cont, {index + 1, at + seconds * 1_000}}
+      end
+    end)
+    |> then(fn {index, left} -> {min(index, length(region) - 1), left} end)
+  end
+
+  defp sum_ms(steps), do: steps |> Enum.map(& &1["seconds"]) |> Enum.sum() |> Kernel.*(1_000)
+
+  defp cycle_ms(steps), do: sum_ms(regions(steps).cycle)
 
   @doc """
   The plan, as the log keeps it: length, window, steps. `steps` is absent for an EMOM
@@ -292,6 +493,7 @@ defmodule BotArmyFitness.Session do
   """
   def plan(%__MODULE__{} = s) do
     plan = %{"minutes" => s.minutes, "zone" => %{"lo" => s.lo, "hi" => s.hi}}
+    plan = if s.place, do: Map.put(plan, "place", s.place), else: plan
     plan = if s.a, do: Map.put(plan, "a", s.a), else: plan
     plan = if s.b, do: Map.put(plan, "b", s.b), else: plan
     if s.steps, do: Map.put(plan, "steps", s.steps), else: plan
@@ -306,7 +508,7 @@ defmodule BotArmyFitness.Session do
   supposed to prevent.
   """
   def movements(%__MODULE__{steps: steps}) when is_list(steps),
-    do: Enum.map(steps, & &1["name"])
+    do: steps |> Enum.reject(&(kind_of(&1) == "rest")) |> Enum.map(& &1["name"]) |> Enum.uniq()
 
   def movements(%__MODULE__{} = s), do: [movement(s.a, s.b, 1), movement(s.a, s.b, 2)]
 
@@ -339,14 +541,18 @@ defmodule BotArmyFitness.Session do
   Bank the time since the last tick: strictly at target, and how close it was.
 
   A gap longer than a minute is not credited at all -- the honesty of a score depends on
-  it not counting the hours nobody was watching.
+  it not counting the hours nobody was watching. Nor is a warm-up or a cool-down: those
+  are the ends of a session, not the part the window is asking about, and a warm-up that
+  climbed through the work zone would otherwise inflate the score it was preparing you
+  for.
   """
   def credit(%__MODULE__{} = s, bpm, now) do
     dt = if s.last_tick, do: now - s.last_tick, else: 0
     usable = dt > 0 and dt <= @max_gap_ms
+    counts = work_now?(s, now, bpm)
     in_window = bpm != nil and bpm >= s.lo and bpm <= s.hi
-    gained = if in_window and usable, do: dt, else: 0
-    quality = if usable, do: round(dt * (closeness(s, bpm) || 0.0)), else: 0
+    gained = if in_window and usable and counts, do: dt, else: 0
+    quality = if usable and counts, do: round(dt * (closeness(s, bpm) || 0.0)), else: 0
 
     %{
       s
@@ -356,12 +562,23 @@ defmodule BotArmyFitness.Session do
     }
   end
 
-  @doc "0-100: how close the heart stayed over the whole plan, whether or not it got there."
-  def score(%__MODULE__{} = s) do
-    min(100, div(s.quality_ms * 100, max(1, s.minutes * 60_000)))
+  # A plan without phases counts all of itself (nothing changed for it); a phased plan
+  # counts only its work steps.
+  defp work_now?(%__MODULE__{steps: steps}, _now, _bpm) when not is_list(steps), do: true
+
+  defp work_now?(%__MODULE__{steps: steps} = s, now, _bpm) do
+    if phased?(steps), do: step(s, now)["kind"] == "work", else: true
   end
 
-  @doc "Seconds strictly inside the window."
+  @doc "0-100: how close the heart stayed over the plan's work window, whether or not it got there."
+  def score(%__MODULE__{} = s) do
+    planned =
+      if is_list(s.steps) and phased?(s.steps), do: work_window_ms(s), else: s.minutes * 60_000
+
+    min(100, div(s.quality_ms * 100, max(1, planned)))
+  end
+
+  @doc "Seconds strictly inside the window, counted during work."
   def zone_s(%__MODULE__{zone_ms: ms}), do: div(ms, 1_000)
 
   @doc false
@@ -393,8 +610,33 @@ defmodule BotArmyFitness.Session do
     s = dwell(s, bpm, now)
     band = band(s, bpm)
     s = transition(s, band, now)
+    s = hold(s, bpm, now)
     %{s | last_band: band}
   end
+
+  # A rest stretches while the heart is over the top of the window, one quarter-minute per
+  # reading, up to two minutes for that rest. No reading means no stretch: a strap that
+  # fell off is not a body at rest, and a rest invented from silence is a session that
+  # reports time nobody spent.
+  defp hold(%__MODULE__{steps: steps} = s, bpm, now) when is_list(steps) do
+    here = step(s, now)
+
+    if is_number(bpm) and here["kind"] == "rest" and bpm > s.hi do
+      ref = {round(s, now), here["step"]}
+      held = if ref == s.hold_ref, do: s.hold_ms, else: 0
+      add = min(@hold_step_ms, @max_hold_ms - held)
+
+      if add > 0 do
+        %{s | holds_ms: s.holds_ms + add, hold_ms: held + add, hold_ref: ref}
+      else
+        %{s | hold_ref: ref, hold_ms: held}
+      end
+    else
+      %{s | hold_ref: nil, hold_ms: 0}
+    end
+  end
+
+  defp hold(s, _bpm, _now), do: s
 
   defp dwell(s, bpm, now) do
     cond do
@@ -450,10 +692,18 @@ defmodule BotArmyFitness.Session do
   def verdict(%__MODULE__{} = s, now, bpm) do
     case band(s, bpm) do
       :high -> if sustained?(s.above_since, now, @above_ms), do: "EASE OFF", else: "HOLD THIS"
-      :low -> if sustained?(s.below_since, now, @below_ms), do: "PUSH", else: "HOLD THIS"
+      :low -> if sustained?(s.below_since, now, low_ms(s, now)), do: "PUSH", else: "HOLD THIS"
       _ -> "HOLD THIS"
     end
   end
+
+  # Under the window during a work block, a push is owed in ten seconds rather than thirty:
+  # a warm-up is allowed to be a warm-up, a work block is not.
+  defp low_ms(%__MODULE__{steps: steps} = s, now) when is_list(steps) do
+    if phased?(steps) and step(s, now)["kind"] == "work", do: @below_work_ms, else: @below_ms
+  end
+
+  defp low_ms(_s, _now), do: @below_ms
 
   defp sustained?(nil, _now, _ms), do: false
   defp sustained?(since, now, ms), do: now - since >= ms
@@ -482,11 +732,13 @@ defmodule BotArmyFitness.Session do
   """
   def snapshot(%__MODULE__{} = s, now, bpm) do
     here = step(s, now)
+    phased = is_list(s.steps) and phased?(s.steps)
 
     %{
       "session_id" => s.id,
       "minutes" => s.minutes,
       "zone" => %{"lo" => s.lo, "hi" => s.hi},
+      "place" => s.place,
       # Whether this is a cycle of blocks or two movements alternating. The page cannot
       # infer it: a two-block circuit and an EMOM both report `of_steps: 2`, and a page
       # that guessed would call a routine a metronome.
@@ -501,6 +753,15 @@ defmodule BotArmyFitness.Session do
       "step" => here["step"],
       "of_steps" => here["of_steps"],
       "left_s" => here["left_s"],
+      # The phase is the bot's answer, never the page's inference: a warm-up block and a
+      # work block both have a name and a length, and only the plan knows which is which.
+      "phase" => if(phased, do: here["kind"]),
+      "phase_zone" => here["zone"] || %{"lo" => s.lo, "hi" => s.hi},
+      "phase_left_s" => here["left_s"],
+      "next_kind" => here["next_kind"],
+      # The seconds a rest has already stretched, so a page can show the rest growing
+      # instead of wondering why the clock stopped.
+      "held_s" => div(s.hold_ms, 1_000),
       "chain" => chain(s, now),
       "movement" => here["name"],
       "next" => here["next"],
