@@ -119,12 +119,22 @@ defmodule BotArmyFitness.TimedPlan do
         slots
         |> Enum.map(&pick(&1, available, gear))
         |> Enum.reject(&is_nil/1)
+        |> once_a_round()
 
       # Two movements is the floor for a circuit: one movement is a timer, and the person
       # standing there already knows what a timer is.
       if length(picks) >= 2, do: {:ok, picks}, else: {:error, :no_moves_for_place}
     else
       {:error, :no_slots}
+    end
+  end
+
+  # A small room can fill two slots with the same movement. Once a round is enough, unless
+  # dropping the repeat would leave no circuit at all.
+  defp once_a_round(picks) do
+    case Enum.uniq_by(picks, & &1["value"]) do
+      [_, _ | _] = once -> once
+      _too_few -> picks
     end
   end
 
@@ -144,7 +154,10 @@ defmodule BotArmyFitness.TimedPlan do
   defp pick(slot, available, gear) do
     case Map.get(slot, "pick") do
       value when is_binary(value) ->
-        movement(value)
+        # A pick made without the room in mind is a suggestion, not a fact about the room.
+        if ExerciseCatalog.available?(value, available),
+          do: movement(value),
+          else: first_ready(slot["options"], available, gear)
 
       nil ->
         if is_map_key(slot, "pick"), do: nil, else: first_ready(slot["options"], available, gear)

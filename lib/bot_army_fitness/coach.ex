@@ -372,11 +372,17 @@ defmodule BotArmyFitness.Coach do
 
   The state the plan was built from travels as `"gear"`, so the answer says what room it
   is a plan for rather than leaving a card to assume one.
+
+  `available` is the equipment the room holds, or `nil` for a caller with no room in mind.
+  A movement whose piece is somewhere else is not ready, however the machine stands: the
+  machine's position alone led a plan for a flat with one kettlebell with dumbbells.
   """
-  @spec plan(term(), term(), term()) :: map() | nil
-  def plan(session, history, gear)
+  @spec plan(term(), term(), term(), [String.t()] | nil) :: map() | nil
+  def plan(session, history, gear, available \\ nil)
+
+  def plan(session, history, gear, available)
       when is_map(session) and is_map(history) and is_map(gear) do
-    slots = Enum.map(session["slots"], &plan_slot(&1, history, gear))
+    slots = Enum.map(session["slots"], &plan_slot(&1, history, gear, available))
 
     session
     |> Map.put("slots", slots)
@@ -384,7 +390,7 @@ defmodule BotArmyFitness.Coach do
     |> Map.put("gear", gear)
   end
 
-  def plan(_session, _history, _gear), do: nil
+  def plan(_session, _history, _gear, _available), do: nil
 
   @doc """
   The session as the muscle groups it trains, each with the movements that are around.
@@ -425,6 +431,14 @@ defmodule BotArmyFitness.Coach do
 
   # A movement is offered when its piece is checked off as around and the room as it stands
   # can do it: a horizontal push on a floor day is not offered at all.
+  defp piece(value) do
+    equipment = ExerciseCatalog.equipment_for(value)
+
+    Enum.find_value(ExerciseCatalog.equipment(), equipment, fn piece ->
+      piece["value"] == equipment && piece["label"]
+    end)
+  end
+
   defp offered?(movement, available, gear) do
     ExerciseCatalog.available?(movement, available) and Gear.ready?(movement, gear)
   end
@@ -476,8 +490,8 @@ defmodule BotArmyFitness.Coach do
   # The movements of one slot, each with her own next number beside it. The slot's own
   # words stay exactly as the method holds them — `"slot"` is what the slot is for and a
   # card draws it verbatim.
-  defp plan_slot(slot, history, gear) do
-    movements = Enum.map(slot["options"], &movement_line(&1, history, gear))
+  defp plan_slot(slot, history, gear, available) do
+    movements = Enum.map(slot["options"], &movement_line(&1, history, gear, available))
 
     slot
     |> Map.put("movements", movements)
@@ -514,7 +528,8 @@ defmodule BotArmyFitness.Coach do
     end
   end
 
-  defp movement_line(value, history, gear) do
+  defp movement_line(value, history, gear, available \\ nil) do
+    here? = ExerciseCatalog.available?(value, available)
     exercise = ExerciseCatalog.exercise(value) || %{}
     target = ExerciseCatalog.target(value) || %{}
     sets = Map.get(history, value)
@@ -531,8 +546,8 @@ defmodule BotArmyFitness.Coach do
       "last" => last_date(sets),
       "next" => Progression.next_load(sets),
       "reach" => reach(value, sets, target),
-      "ready" => Gear.ready?(value, gear),
-      "needs" => Gear.words(Gear.needs(value))
+      "ready" => here? and Gear.ready?(value, gear),
+      "needs" => if(here?, do: Gear.words(Gear.needs(value)), else: piece(value))
     }
   end
 

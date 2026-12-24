@@ -4,7 +4,7 @@ defmodule BotArmyFitness.Handlers.CoachTodayHandlerTest do
 
   import Mox
 
-  alias BotArmyFitness.Coach
+  alias BotArmyFitness.{Coach, ExerciseCatalog, Gear, MovementGuide, TimedPlan}
   alias BotArmyFitness.Handlers.CoachTodayHandler
 
   setup :set_mox_global
@@ -42,6 +42,43 @@ defmodule BotArmyFitness.Handlers.CoachTodayHandlerTest do
   end
 
   describe "the room the plan is built for" do
+    test "every session in every room asks only for what that room has" do
+      # Her log is full of home movements: the recent one must not follow her to a room
+      # that cannot do it.
+      stub(BotArmyFitness.WorkoutSetStoreMock, :newest_per_exercise, fn _tenant, movements ->
+        {:ok, Map.new(movements, &{&1, [set(&1, "2026-10-13", 8, 10)]})}
+      end)
+
+      for day <- 0..3, place <- Gear.places(), minutes <- [10, 20, 30] do
+        date = Date.add(Coach.rotation_anchor(), day)
+        {:ok, session} = CoachTodayHandler.session(@tenant, date, place)
+        room = Gear.room_equipment(place)
+        assert session["available"] == room
+
+        for %{"pick" => pick} when is_binary(pick) <- session["slots"] do
+          assert ExerciseCatalog.available?(pick, room), "#{place}: #{pick}"
+        end
+
+        {:ok, plan} =
+          TimedPlan.build(session, %{
+            "minutes" => minutes,
+            "zone" => %{"lo" => 130, "hi" => 150},
+            "place" => place,
+            "available" => room
+          })
+
+        worked = for %{"kind" => "work", "value" => value} <- plan["steps"], do: value
+        assert length(worked) >= 3
+        assert worked == Enum.uniq(worked)
+
+        for value <- worked do
+          assert ExerciseCatalog.available?(value, room), "#{place}: #{value}"
+          assert Gear.ready?(value, session["gear"]), "#{place}: #{value}"
+          assert is_binary(MovementGuide.how(value)), value
+        end
+      end
+    end
+
     test "a stored wall day travels as gear, and every slot leads with a wall movement when she has one" do
       # The read that makes the wall a fact instead of a default: the same log, the same
       # day, and the room changed by one stored row. Her own cable movements are what she

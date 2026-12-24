@@ -117,7 +117,7 @@ defmodule BotArmyFitness.MovementGuide do
     "split_squat" =>
       "One foot forward, one back. Drop your back knee straight down, push up. Swap halfway.",
     "bulgarian_split_squat" =>
-      "Back foot on a bench. Bend your front knee, drop down, push up. Swap halfway.",
+      "Back foot on a bench or chair. Bend your front knee, push back up. Swap halfway.",
     "reverse_lunge" =>
       "Step one foot back, lower the back knee, push back to standing. Alternate legs.",
     "kb_romanian_deadlift" =>

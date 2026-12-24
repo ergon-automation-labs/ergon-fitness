@@ -148,7 +148,7 @@ defmodule BotArmyFitness.Handlers.CoachTodayHandler do
 
       {:ok,
        session
-       |> Coach.plan(history, gear)
+       |> Coach.plan(history, gear, available)
        |> Map.put("targets", Coach.targets(session, history, gear, available, date))
        |> Map.put("available", available)
        |> Map.put("place", place)}
