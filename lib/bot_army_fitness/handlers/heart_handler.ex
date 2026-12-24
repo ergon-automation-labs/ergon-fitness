@@ -175,7 +175,7 @@ defmodule BotArmyFitness.Handlers.HeartHandler do
       {:ok, false} ->
         # Dropped rather than hoarded: a pause that only pauses the live path is not a pause.
         # `paused` is said out loud so the count reads as a decision, not a loss.
-        Reply.ok(Map.put(HeartBackfill.answer(length(beats), 0, 0), "paused", true))
+        Reply.ok(HeartBackfill.paused(length(beats)))
 
       # A switch that cannot be read must not answer `ok`: the caller would delete a day of
       # beats because the database blinked.

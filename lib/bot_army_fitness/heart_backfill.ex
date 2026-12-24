@@ -80,6 +80,25 @@ defmodule BotArmyFitness.HeartBackfill do
     }
   end
 
+  @doc """
+  The answer while keeping is off: dropped on purpose, and said so.
+
+  None of the four counts describes a row here, because no row was attempted -- which is
+  exactly why `known` is `0` and not `received`. A nonzero `known` would tell the caller its
+  beat is already in the store, and nothing is: measured on air, the first version answered
+  `kept: 0, known: 1` for one beat, which reads as "we already had it".
+  """
+  @spec paused(non_neg_integer()) :: map()
+  def paused(received) do
+    %{
+      "received" => received,
+      "kept" => 0,
+      "known" => 0,
+      "refused" => 0,
+      "paused" => true
+    }
+  end
+
   defp valid(beat) when is_map(beat) do
     HeartDay.sample(beat, require_at: true)
   end

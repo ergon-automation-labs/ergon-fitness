@@ -96,6 +96,20 @@ defmodule BotArmyFitness.HeartBackfillTest do
     end
   end
 
+  describe "paused/1 -- dropped on purpose" do
+    test "no count claims a row, because no row was attempted" do
+      # Measured on air: the first version answered `kept: 0, known: 1` for one beat while
+      # the switch was off, which the caller reads as "already stored".
+      assert HeartBackfill.paused(4) == %{
+               "received" => 4,
+               "kept" => 0,
+               "known" => 0,
+               "refused" => 0,
+               "paused" => true
+             }
+    end
+  end
+
   test "one call carries at most 300 beats" do
     assert HeartBackfill.max_beats() == 300
   end
