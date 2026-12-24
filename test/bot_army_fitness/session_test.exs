@@ -271,7 +271,12 @@ defmodule BotArmyFitness.SessionTest do
     ]
 
     defp circuit(overrides \\ %{}) do
-      session(Map.merge(%{"minutes" => 5, "zone" => %{"lo" => 130, "hi" => 150}, "steps" => @steps}, overrides))
+      session(
+        Map.merge(
+          %{"minutes" => 5, "zone" => %{"lo" => 130, "hi" => 150}, "steps" => @steps},
+          overrides
+        )
+      )
     end
 
     test "the block you are in comes from the clock, not from a page's idea of it" do
@@ -380,19 +385,221 @@ defmodule BotArmyFitness.SessionTest do
 
     test "a step that cannot be run is refused, not guessed" do
       # A routine half-understood ticks a person through the wrong movements.
-      assert {:error, "step 1 needs a name"} = Session.new(%{"minutes" => 5, "zone" => %{"lo" => 130, "hi" => 150}, "steps" => [%{"seconds" => 30}]})
-      assert {:error, "step 1 needs a length in seconds"} = Session.new(%{"minutes" => 5, "zone" => %{"lo" => 130, "hi" => 150}, "steps" => [%{"name" => "row"}]})
-      assert {:error, "step 1 is longer than 5 minutes"} = Session.new(%{"minutes" => 5, "zone" => %{"lo" => 130, "hi" => 150}, "steps" => [%{"name" => "row", "seconds" => 301}]})
-      assert {:error, "steps must be a list, not 5"} = Session.new(%{"minutes" => 5, "zone" => %{"lo" => 130, "hi" => 150}, "steps" => 5})
+      assert {:error, "step 1 needs a name"} =
+               Session.new(%{
+                 "minutes" => 5,
+                 "zone" => %{"lo" => 130, "hi" => 150},
+                 "steps" => [%{"seconds" => 30}]
+               })
+
+      assert {:error, "step 1 needs a length in seconds"} =
+               Session.new(%{
+                 "minutes" => 5,
+                 "zone" => %{"lo" => 130, "hi" => 150},
+                 "steps" => [%{"name" => "row"}]
+               })
+
+      assert {:error, "step 1 is longer than 5 minutes"} =
+               Session.new(%{
+                 "minutes" => 5,
+                 "zone" => %{"lo" => 130, "hi" => 150},
+                 "steps" => [%{"name" => "row", "seconds" => 301}]
+               })
+
+      assert {:error, "steps must be a list, not 5"} =
+               Session.new(%{"minutes" => 5, "zone" => %{"lo" => 130, "hi" => 150}, "steps" => 5})
+
       assert {:error, "a routine is at most 12 steps"} =
-               Session.new(%{"minutes" => 5, "zone" => %{"lo" => 130, "hi" => 150}, "steps" => List.duplicate(%{"name" => "row", "seconds" => 30}, 13)})
+               Session.new(%{
+                 "minutes" => 5,
+                 "zone" => %{"lo" => 130, "hi" => 150},
+                 "steps" => List.duplicate(%{"name" => "row", "seconds" => 30}, 13)
+               })
     end
 
     test "an empty list of steps is an EMOM, not a routine with nothing in it" do
-      {:ok, s} = Session.new(%{"minutes" => 5, "zone" => %{"lo" => 130, "hi" => 150}, "steps" => []})
+      {:ok, s} =
+        Session.new(%{"minutes" => 5, "zone" => %{"lo" => 130, "hi" => 150}, "steps" => []})
 
       assert s.steps == nil
       assert Session.step(s, @t0)["of_steps"] == 2
+    end
+  end
+
+  # ----------------------------------------------------------------------------
+  # a phased plan: what each phase asks, and a rest that is held rather than grown
+  # ----------------------------------------------------------------------------
+
+  @phased [
+    %{
+      "name" => "easy cardio",
+      "seconds" => 60,
+      "kind" => "warmup",
+      "zone" => %{"lo" => 100, "hi" => 110}
+    },
+    %{"name" => "swing", "seconds" => 30, "kind" => "work"},
+    %{"name" => "rest", "seconds" => 30, "kind" => "rest"},
+    %{"name" => "squat", "seconds" => 30, "kind" => "work"},
+    %{"name" => "rest", "seconds" => 30, "kind" => "rest"},
+    %{
+      "name" => "easy walk",
+      "seconds" => 60,
+      "kind" => "cooldown",
+      "zone" => %{"lo" => 95, "hi" => 110}
+    }
+  ]
+
+  # Six minutes: a one-minute warm-up, a two-minute cycle that plays twice, and a
+  # one-minute cool-down that starts at 300 s on the wall clock whatever the plan thinks.
+  defp phased(overrides \\ %{}) do
+    session(Map.merge(%{"minutes" => 6, "steps" => @phased}, overrides))
+  end
+
+  # Every second for `seconds`, one reading each second -- what a strap actually sends.
+  defp run(s, seconds, bpm) do
+    Enum.reduce(0..seconds, s, fn at, s -> Session.beat(s, bpm, @t0 + at * 1_000) end)
+  end
+
+  describe "a rest that is held, not grown" do
+    test "a heart over the top holds the plan at the rest's end, and never walks back into the set" do
+      # The defect this replaces: `hold/3` added fifteen seconds to `holds_ms` on the first
+      # reading of the rest, which put the plan fifteen seconds back inside the set the rest
+      # was interrupting. A heart that stayed high then repeated the set until the session
+      # ran out -- no rest, no cool-down, 405 s of holds.
+      s = run(phased(), 359, 155)
+
+      # One rest, held for its two minutes. The rests after it are cut by the cool-down.
+      assert s.holds_ms == 120_000
+
+      # At the wall second the rest would have ended, the rest is still what is shown, and
+      # the seconds standing still are the real ones.
+      held = run(phased(), 130, 155)
+      snap = Session.snapshot(held, @t0 + 130_000, 155)
+      assert snap["phase"] == "rest"
+      assert snap["left_s"] == 0
+      assert snap["held_s"] == 10
+
+      # Once the hold is over the plan goes on to the movement that follows the rest, not
+      # back to the one before it.
+      after_hold = run(phased(), 241, 155)
+      assert Session.step(after_hold, @t0 + 241_000)["name"] == "squat"
+      assert Session.step(after_hold, @t0 + 241_000)["kind"] == "work"
+    end
+
+    test "the plan never moves backwards, whatever the heart does" do
+      # The property, one reading a second: a plan position that went back would be a
+      # session ticking a person through a set they already did.
+      {positions, _} =
+        Enum.map_reduce(0..359, phased(), fn at, s ->
+          now = @t0 + at * 1_000
+          # Over the top in every rest, inside it in every work block: the worst case.
+          bpm = if Session.step(s, now)["kind"] == "rest", do: 158, else: 140
+          s = Session.beat(s, bpm, now)
+          {Session.plan_ms(s, now), s}
+        end)
+
+      assert positions == Enum.sort(positions)
+      assert Enum.max(positions) <= 6 * 60_000
+    end
+
+    test "a stretch is measured in real seconds, not counted per reading" do
+      # A strap sends a reading a second and a page polls more often than that. A step per
+      # reading would size the stretch by however often somebody looked.
+      s = run(phased(), 120, 155)
+      # Forty readings 200 ms apart after the rest's end: eight seconds, not forty.
+      s = Enum.reduce(1..40, s, fn i, s -> Session.beat(s, 155, @t0 + 120_000 + i * 200) end)
+
+      assert s.hold_ms == 8_000
+      assert s.holds_ms == 8_000
+    end
+
+    test "the cool-down keeps its length, because real time decides when it begins" do
+      # Held time is taken out of the cycles, never out of the cool-down: at
+      # `minutes - cool-down` on the wall clock the cool-down starts, whatever the plan has
+      # left. Plan time would have started it late and the session's own end would have cut
+      # it in the middle.
+      s = run(phased(), 359, 155)
+
+      for at <- [300, 320, 340, 359] do
+        snap = Session.snapshot(s, @t0 + at * 1_000, 100)
+        assert snap["phase"] == "cooldown", "at #{at}s the session was in #{snap["phase"]}"
+      end
+
+      assert Session.done?(s, @t0 + 360_000)
+      refute Session.done?(s, @t0 + 299_000)
+    end
+
+    test "a hold never keeps the cool-down waiting" do
+      # The rest that would end exactly where the cool-down begins is not held: the hold is
+      # over the moment real time reaches the cool-down.
+      s = run(phased(), 300, 155)
+
+      assert Session.step(s, @t0 + 300_000)["kind"] == "cooldown"
+      assert s.hold_pin == nil
+    end
+  end
+
+  describe "what each phase asks" do
+    test "a warm-up inside its own window is told to hold, not to push" do
+      # 105 sits inside the warm-up's own 100-110 block. Judged against the work window it
+      # was 25 beats low, so the page said PUSH at half a minute into a warm-up that was
+      # doing exactly what it was told.
+      s = run(phased(), 31, 105)
+      assert Session.verdict(s, @t0 + 31_000, 105) == "HOLD THIS"
+      assert Session.snapshot(s, @t0 + 31_000, 105)["phase_zone"] == %{"lo" => 100, "hi" => 110}
+    end
+
+    test "a cool-down is judged by its own window too" do
+      s = run(phased(), 310, 100)
+      assert Session.verdict(s, @t0 + 310_000, 100) == "HOLD THIS"
+    end
+
+    test "a rest is never told to push: it settles, or while over the top it comes down" do
+      resting = run(phased(), 100, 120)
+      assert Session.step(resting, @t0 + 100_000)["kind"] == "rest"
+      # Below the work window, for a minute: a rest working, not a person slacking.
+      assert Session.verdict(resting, @t0 + 100_000, 120) == "REST"
+
+      hot = run(phased(), 100, 158)
+      assert Session.verdict(hot, @t0 + 100_000, 158) == "LET IT DROP"
+    end
+
+    test "work below the window still owes a push in ten seconds" do
+      s = run(phased(), 71, 120)
+      assert Session.step(s, @t0 + 71_000)["kind"] == "work"
+      assert Session.verdict(s, @t0 + 71_000, 120) == "PUSH"
+    end
+  end
+
+  describe "what comes next" do
+    test "the last warm-up block names the first movement, not the first warm-up" do
+      s = phased()
+      snap = Session.snapshot(s, @t0 + 30_000, 105)
+      assert snap["phase"] == "warmup"
+      assert snap["next"] == "swing"
+
+      last = Session.snapshot(s, @t0 + 59_000, 105)
+      assert last["next"] == "swing"
+    end
+
+    test "the last rest before the cool-down names the cool-down" do
+      # Plan time says the next block is a movement; real time says the cool-down begins the
+      # moment the rest ends. The page must not promise a set that is not coming.
+      s = phased()
+      snap = Session.snapshot(s, @t0 + 275_000, 140)
+
+      assert snap["phase"] == "rest"
+      assert snap["next"] == "easy walk"
+      assert snap["next_kind"] == "cooldown"
+    end
+
+    test "the last block of the plan names nothing, because nothing comes" do
+      s = phased()
+      snap = Session.snapshot(s, @t0 + 350_000, 100)
+
+      assert snap["phase"] == "cooldown"
+      assert snap["next"] == nil
+      assert snap["next_kind"] == nil
     end
   end
 end

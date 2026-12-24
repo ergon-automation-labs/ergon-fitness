@@ -35,16 +35,24 @@ defmodule BotArmyFitness.Session do
     * a step with no `kind` is `work`, so every circuit written before this existed ticks
       exactly as it did.
 
-  The cool-down **starts** at `minutes` minus its own length, so a session still ends on
-  time. When a rest stretches (see below), the extra time comes out of the cycles that
-  follow it, never out of the cool-down.
+  The cool-down **starts** at `minutes` minus its own length **on the wall clock**, so a
+  session still ends on time. When a rest stretches (see below), the extra time comes out
+  of the cycles that follow it, never out of the cool-down, because the cool-down is
+  chosen by real time and the cycles are chosen by plan time.
 
   ## A rest that stretches, and no strap means no stretch
 
-  While the current step is a `rest` and the reported heart is over `hi`, the rest gains
-  `#{div(15_000, 1_000)} s` per reading, up to `#{div(120_000, 1_000)} s` for that rest. The
-  session keeps the total in `holds_ms` and counts time against `elapsed - holds_ms`, so the
-  clock you are standing in moves backwards instead of the plan lying about where it is.
+  A rest does not grow while you are resting in it. It is **held at its end**: when the
+  rest is over and the reported heart is still over `hi`, the plan stops at the rest's last
+  second and the real seconds keep going, up to `#{div(120_000, 1_000)} s` held for that rest.
+  `holds_ms` is the real time the plan did not spend, and it is kept so that `plan_ms` is
+  **pinned**, never moved backwards: the first version added fifteen seconds per reading,
+  which put the plan fifteen seconds back inside the set the rest was supposed to interrupt,
+  and a heart that stayed high through every rest then repeated the set until the session
+  ran out with no cool-down at all. A pin cannot do that. The stretch is also measured in
+  real time rather than per reading, because readings arrive once a second and a per-reading
+  step is a step per second.
+
   With no reading (`nil`) there is no stretch at all: a strap that fell off is not a body
   at rest.
 
@@ -63,10 +71,8 @@ defmodule BotArmyFitness.Session do
   # difference between a minute at 125 and a minute at 118 is the difference between the
   # session and a stretch, and thirty seconds of it is a fifth of a 45-second block.
   @below_work_ms 10_000
-  # A rest stretches in the reading's own unit -- one sample, one quarter-minute -- and
-  # stops at two minutes, because a rest that can grow without a ceiling is a session that
-  # never ends and a plan that cannot be kept.
-  @hold_step_ms 15_000
+  # A rest is held for two minutes at most, because a rest that can grow without a ceiling
+  # is a session that never ends and a plan that cannot be kept.
   @max_hold_ms 120_000
   @kinds ~w(warmup work rest cooldown)
   @cue_hold_ms 12_000
@@ -121,6 +127,13 @@ defmodule BotArmyFitness.Session do
     holds_ms: 0,
     hold_ms: 0,
     hold_ref: nil,
+    hold_at: nil,
+    hold_pin: nil,
+    # The boundary instant last held. Every rest end may be held once, and the record is how
+    # that is kept true: without it a released hold starts again on the next reading, because
+    # the block after the rest still has a rest before it, and the two-minute cap becomes
+    # two minutes per second.
+    hold_seen: nil,
     quality_ms: 0,
     last_tick: nil,
     above_since: nil,
@@ -378,9 +391,13 @@ defmodule BotArmyFitness.Session do
   Where the plan thinks it is: the clock minus the rests that stretched.
 
   A stretched rest is time the plan did not spend, so the plan's own position stands still
-  while the rest grows. Counting against `elapsed - holds_ms` is what makes the extra
-  seconds come out of the cycles that follow rather than out of the cool-down.
+  while the rest is held at its end -- never moves backwards, which is what the first
+  version did when it added fifteen seconds per reading. Counting against
+  `elapsed - holds_ms` is what makes the extra seconds come out of the cycles that follow
+  rather than out of the cool-down, and while a hold is open the position is the pin
+  itself, so a poll between two beats cannot see the plan creep forward either.
   """
+  def plan_ms(%__MODULE__{hold_pin: pin}, _now) when is_integer(pin), do: pin
   def plan_ms(%__MODULE__{} = s, now), do: max(0, elapsed_ms(s, now) - s.holds_ms)
 
   @doc """
@@ -417,19 +434,33 @@ defmodule BotArmyFitness.Session do
   have to know which kind of plan it is holding.
   """
   def step(%__MODULE__{steps: steps} = s, now) when is_list(steps) do
-    {region, into} = segment(s, steps, plan_ms(s, now))
-    {index, left} = position(region, into)
+    into = plan_ms(s, now)
+    wall = elapsed_ms(s, now)
+    {region, in_region} = place(s, steps, into, wall)
+    {index, left} = position(region, in_region)
+    # A held rest is still the block being shown: the plan stands at its end and the real
+    # seconds are counted in `held_s`. Without this a held rest would look like the set had
+    # already begun, which is the lie the hold exists to prevent.
+    {index, left} = held(s, region, index, left)
     current = Enum.at(region, index)
-    next = Enum.at(region, rem(index + 1, length(region)))
+    # What really comes next: the plan at the instant this block ends, not the block after
+    # it *inside the same region*. A warm-up that wraps back to its first block, or a rest
+    # that names a movement when the cool-down is what comes, is a page telling a person to
+    # expect the wrong thing next.
+    ahead_ms = if s.hold_pin == nil, do: block_end(region, in_region) - in_region, else: 0
+    {next, next_kind} = ahead(s, steps, into + ahead_ms, wall + ahead_ms)
 
     %{
       "step" => index + 1,
       "of_steps" => length(region),
       "name" => current["name"],
-      "next" => next["name"],
+      "next" => next,
       "left_s" => left,
       "kind" => kind_of(current),
-      "next_kind" => kind_of(next),
+      # The block just before this one, so a rest that has just ended is recognisable: that
+      # boundary is the only place a rest may be held.
+      "prev_kind" => if(index > 0, do: kind_of(Enum.at(region, index - 1))),
+      "next_kind" => next_kind,
       "zone" => current["zone"]
     }
   end
@@ -449,27 +480,77 @@ defmodule BotArmyFitness.Session do
     }
   end
 
-  # The plan's three regions, and where `into` falls in them. The cool-down **starts** at
-  # `minutes` minus its length, so the work cycles stop there rather than running past the
-  # end of the session: a cooldown that begins after the clock ran out is not a cooldown.
-  defp segment(s, steps, into) do
+  # Where a plan instant falls: the once-only warm-up, the cycling middle, or the
+  # once-only cool-down -- and where inside that region.
+  #
+  # The cool-down is decided by the **wall** clock while everything else is decided by plan
+  # time. That is deliberate: a rest that stretched has moved the plan backwards, and if the
+  # cool-down waited for plan time to reach it, the held seconds would be taken out of the
+  # cool-down -- the one part of a session that must keep its length. Real time decides when
+  # the cool-down begins, so the stretch comes out of the cycles, as promised.
+  defp place(s, steps, into, wall) do
     %{prelude: prelude, cycle: cycle, coda: coda} = regions(steps)
     prelude_ms = sum_ms(prelude)
     coda_ms = sum_ms(coda)
-    coda_start = max(prelude_ms, s.minutes * 60_000 - coda_ms)
 
     cond do
       prelude != [] and into < prelude_ms ->
         {prelude, into}
 
-      coda != [] and into >= coda_start ->
+      coda != [] and wall >= coda_at(s, steps) ->
         # Clamped rather than trusted: a plan that has been held into overtime still ends
         # on its last cool-down block instead of running off the list.
-        {coda, min(into - coda_start, max(coda_ms - 1, 0))}
+        {coda, min(wall - coda_at(s, steps), max(coda_ms - 1, 0))}
 
       true ->
         cycle = if cycle == [], do: steps, else: cycle
         {cycle, rem(max(into - prelude_ms, 0), max(sum_ms(cycle), 1))}
+    end
+  end
+
+  # The real instant the cool-down begins, or `nil` when the plan has no cool-down. Read by
+  # `place` (so the cool-down cannot slip) and by `hold` (so a hold cannot delay it).
+  defp coda_at(s, steps) do
+    %{prelude: prelude, coda: coda} = regions(steps)
+    if coda == [], do: 0, else: max(sum_ms(prelude), s.minutes * 60_000 - sum_ms(coda))
+  end
+
+  # The block that begins where this one ends, named -- or nothing, when the plan is over.
+  defp ahead(s, steps, into, wall) do
+    if wall >= s.minutes * 60_000 do
+      {nil, nil}
+    else
+      {region, in_region} = place(s, steps, into, wall)
+      {index, _left} = position(region, in_region)
+      block = Enum.at(region, index)
+      {block["name"], kind_of(block)}
+    end
+  end
+
+  # The block a hold is standing in: the rest whose end it is pinned at, with no seconds
+  # left, because the rest is over and the plan is waiting for the heart to come down.
+  defp held(%__MODULE__{hold_pin: nil}, _region, index, left), do: {index, left}
+
+  defp held(%__MODULE__{hold_pin: _}, region, index, left) do
+    case index do
+      i when i > 0 ->
+        if kind_of(Enum.at(region, i - 1)) == "rest", do: {i - 1, 0}, else: {index, left}
+
+      _ ->
+        {index, left}
+    end
+  end
+
+  # Where the block containing `into` stops.
+  defp block_end(region, into) do
+    region
+    |> Enum.reduce_while(0, fn %{"seconds" => seconds}, at ->
+      stop = at + seconds * 1_000
+      if into < stop, do: {:halt, stop}, else: {:cont, stop}
+    end)
+    |> case do
+      stop when is_integer(stop) -> stop
+      _ -> sum_ms(region)
     end
   end
 
@@ -597,12 +678,16 @@ defmodule BotArmyFitness.Session do
   def zone_s(%__MODULE__{zone_ms: ms}), do: div(ms, 1_000)
 
   @doc false
-  def band(%__MODULE__{}, nil), do: :none
+  def band(%__MODULE__{}, _now, nil), do: :none
 
-  def band(%__MODULE__{} = s, bpm) do
+  def band(%__MODULE__{} = s, now, bpm) do
+    {lo, hi} = zone_now(s, now)
+
     cond do
-      bpm > s.hi and s.above_since != nil -> :high
-      bpm < s.lo and s.below_since != nil -> :low
+      bpm > hi and s.above_since != nil -> :high
+      # In a rest, low is not a problem to warn about: it is the rest working.
+      kind_now(s, now) == "rest" -> :ok
+      bpm < lo and s.below_since != nil -> :low
       true -> :ok
     end
   end
@@ -623,45 +708,104 @@ defmodule BotArmyFitness.Session do
   def beat(%__MODULE__{} = s, bpm, now) do
     s = credit(s, bpm, now)
     s = dwell(s, bpm, now)
-    band = band(s, bpm)
+    band = band(s, now, bpm)
     s = transition(s, band, now)
     s = hold(s, bpm, now)
     %{s | last_band: band}
   end
 
-  # A rest stretches while the heart is over the top of the window, one quarter-minute per
-  # reading, up to two minutes for that rest. No reading means no stretch: a strap that
-  # fell off is not a body at rest, and a rest invented from silence is a session that
-  # reports time nobody spent.
+  # A rest is **held at its end**, never grown underneath the plan.
+  #
+  # The rest's own end is the only place a stretch may begin. There the plan stops moving and
+  # the rest stays on the page with `left_s` 0, `held_s` counting the real seconds; `step/2`
+  # reports that rest for as long as the pin is open, so the block that follows the rest is
+  # never shown before the rest has actually been given up. The first version added fifteen
+  # seconds per reading, which put the plan fifteen seconds back *inside the set the rest was
+  # interrupting*; a heart that stayed high repeated the set until the session ran out, with
+  # no cool-down at all. A pin cannot do that.
+  #
+  # Held time is capped per rest, measured from the wall clock rather than counted per
+  # reading -- readings arrive once a second and any per-reading step sizes the stretch by
+  # however often somebody polls -- and each rest end may be held once.
   defp hold(%__MODULE__{steps: steps} = s, bpm, now) when is_list(steps) do
-    here = step(s, now)
+    {_lo, hi} = zone_now(s, now)
+    hot? = is_number(bpm) and bpm > hi
+    # A hold never delays the cool-down: when real time reaches it, the hold is over. This
+    # is the same condition `place/4` uses to choose the cool-down, so the two cannot
+    # disagree about when the cool-down has begun.
+    coda? = regions(steps).coda != [] and elapsed_ms(s, now) >= coda_at(s, steps)
 
-    if is_number(bpm) and here["kind"] == "rest" and bpm > s.hi do
-      ref = {round(s, now), here["step"]}
-      held = if ref == s.hold_ref, do: s.hold_ms, else: 0
-      add = min(@hold_step_ms, @max_hold_ms - held)
+    cond do
+      s.hold_at != nil and hot? and not coda? and now - s.hold_at < @max_hold_ms ->
+        # Pinned, not moved: `holds_ms` is whatever makes `plan_ms` equal the pin this
+        # instant, so the plan stands still while the real seconds pass.
+        %{s | holds_ms: elapsed_ms(s, now) - s.hold_pin, hold_ms: now - s.hold_at}
 
-      if add > 0 do
-        %{s | holds_ms: s.holds_ms + add, hold_ms: held + add, hold_ref: ref}
-      else
-        %{s | hold_ref: ref, hold_ms: held}
-      end
-    else
-      %{s | hold_ref: nil, hold_ms: 0}
+      s.hold_at != nil ->
+        %{
+          s
+          | hold_at: nil,
+            hold_pin: nil,
+            hold_ref: nil,
+            hold_ms: 0,
+            holds_ms: max(s.holds_ms, elapsed_ms(s, now) - s.hold_pin)
+        }
+
+      hot? and step(s, now)["kind"] == "work" and step(s, now)["prev_kind"] == "rest" ->
+        start_hold(s, now)
+
+      true ->
+        %{s | hold_ref: nil, hold_ms: 0}
     end
   end
 
   defp hold(s, _bpm, _now), do: s
 
+  # Stop the plan where it is at the rest's end, and remember the real instant the hold began
+  # so the stretch can be measured rather than counted.
+  defp start_hold(%__MODULE__{steps: steps} = s, now) do
+    into = plan_ms(s, now)
+    wall = elapsed_ms(s, now)
+    {region, in_region} = place(s, steps, into, wall)
+    {index, _left} = position(region, in_region)
+    # The boundary is where this block begins, translated into whole-plan time: a region's
+    # `in_region` is relative to itself, and the cycle has already played some passes.
+    boundary = into - in_region + sum_ms(Enum.take(region, index))
+    # The pin is where the plan already is, not where the rest ended: moving the plan back
+    # by the reading's own overshoot would be a decrease, and the whole point is that the
+    # plan stops. `step/2` shows the rest for as long as the pin is open.
+    pin = max(into, boundary)
+
+    if boundary == s.hold_seen do
+      # This rest end was already held as long as it may be. The plan goes on.
+      %{s | hold_ref: nil, hold_ms: 0}
+    else
+      %{
+        s
+        | holds_ms: max(elapsed_ms(s, now) - pin, s.holds_ms),
+          hold_ms: 0,
+          hold_ref: {round(s, now), index + 1},
+          hold_at: now,
+          hold_pin: pin,
+          hold_seen: boundary
+      }
+    end
+  end
+
   defp dwell(s, bpm, now) do
+    {lo, hi} = zone_now(s, now)
+    # A rest is not a place to be pushed: below the window while resting is what a rest is
+    # for, so no dwell starts there and no low cue is owed.
+    resting? = kind_now(s, now) == "rest"
+
     cond do
-      bpm == nil or bpm <= s.hi -> %{s | above_since: nil}
+      bpm == nil or bpm <= hi -> %{s | above_since: nil}
       s.above_since == nil -> %{s | above_since: now}
       true -> s
     end
     |> then(fn s ->
       cond do
-        bpm == nil or bpm >= s.lo -> %{s | below_since: nil}
+        bpm == nil or resting? or bpm >= lo -> %{s | below_since: nil}
         s.below_since == nil -> %{s | below_since: now}
         true -> s
       end
@@ -704,21 +848,44 @@ defmodule BotArmyFitness.Session do
   @doc "The instruction, in one verb. A cue only ever rides on top of it."
   def verdict(%__MODULE__{}, _now, nil), do: "NO BEAT"
 
+  # The instruction is judged against **what this phase asks for**, not against the work
+  # window in every phase. A warm-up at 105 sitting inside its own 100-110 block is doing
+  # exactly what it was told, and calling that PUSH teaches a person to ignore the word.
+  # A rest has two instructions and neither of them is PUSH: settle, or come down.
   def verdict(%__MODULE__{} = s, now, bpm) do
-    case band(s, bpm) do
-      :high -> if sustained?(s.above_since, now, @above_ms), do: "EASE OFF", else: "HOLD THIS"
-      :low -> if sustained?(s.below_since, now, low_ms(s, now)), do: "PUSH", else: "HOLD THIS"
-      _ -> "HOLD THIS"
+    {lo, hi} = zone_now(s, now)
+    kind = kind_now(s, now)
+
+    cond do
+      bpm > hi and kind == "rest" -> "LET IT DROP"
+      bpm > hi -> if sustained?(s.above_since, now, @above_ms), do: "EASE OFF", else: "HOLD THIS"
+      kind == "rest" -> "REST"
+      bpm >= lo -> "HOLD THIS"
+      # A cool-down already below its own window is a body doing what was asked.
+      kind == "cooldown" -> "HOLD THIS"
+      true -> if sustained?(s.below_since, now, low_ms(s, now)), do: "PUSH", else: "HOLD THIS"
     end
   end
 
-  # Under the window during a work block, a push is owed in ten seconds rather than thirty:
-  # a warm-up is allowed to be a warm-up, a work block is not.
-  defp low_ms(%__MODULE__{steps: steps} = s, now) when is_list(steps) do
-    if phased?(steps) and step(s, now)["kind"] == "work", do: @below_work_ms, else: @below_ms
+  # The window this phase is asking about: the step's own zone when it carries one, and the
+  # session's work window otherwise. The page never computes this -- `phase_zone` is the
+  # same answer on the wire.
+  defp zone_now(%__MODULE__{steps: steps} = s, now) when is_list(steps) do
+    case step(s, now)["zone"] do
+      %{"lo" => lo, "hi" => hi} -> {lo, hi}
+      _ -> {s.lo, s.hi}
+    end
   end
 
-  defp low_ms(_s, _now), do: @below_ms
+  defp zone_now(%__MODULE__{} = s, _now), do: {s.lo, s.hi}
+
+  defp kind_now(%__MODULE__{steps: steps} = s, now) when is_list(steps), do: step(s, now)["kind"]
+  defp kind_now(%__MODULE__{}, _now), do: "work"
+
+  # Under the window during a work block, a push is owed in ten seconds rather than thirty:
+  # a warm-up is allowed to be a warm-up, a work block is not.
+  defp low_ms(%__MODULE__{} = s, now),
+    do: if(kind_now(s, now) == "work", do: @below_work_ms, else: @below_ms)
 
   defp sustained?(nil, _now, _ms), do: false
   defp sustained?(since, now, ms), do: now - since >= ms
