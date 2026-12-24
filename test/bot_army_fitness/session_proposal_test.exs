@@ -24,6 +24,21 @@ defmodule BotArmyFitness.SessionProposalTest do
     [workout_store: WorkoutStoreMock, hr_store: HrStoreMock, tenant_id: @tenant]
   end
 
+  defp opts(extra), do: Keyword.merge(opts(), extra)
+
+  # A coach session the plan can be written from: two slots, each with two movements any
+  # room has, so the room filter is not what a test about the clock is measuring.
+  defp session do
+    %{
+      "label" => "Push A",
+      "slots" => [
+        %{"options" => ["push_up", "dip"]},
+        %{"options" => ["kb_swing", "goblet_squat"]}
+      ],
+      "available" => nil
+    }
+  end
+
   defp no_history do
     stub(WorkoutStoreMock, :list, fn _ -> {:ok, []} end)
     stub(HrStoreMock, :latest_session, fn -> {:ok, nil} end)
@@ -93,7 +108,8 @@ defmodule BotArmyFitness.SessionProposalTest do
 
     test "brings its movements, so a repeat is the same session and not just the same clock" do
       stub(WorkoutStoreMock, :list, fn _ ->
-        {:ok, [row(%{"plan" => Map.merge(row(%{})["plan"], %{"a" => "TGU 5/side", "b" => "Plyo 10"})})]}
+        {:ok,
+         [row(%{"plan" => Map.merge(row(%{})["plan"], %{"a" => "TGU 5/side", "b" => "Plyo 10"})})]}
       end)
 
       stub(HrStoreMock, :latest_session, fn -> {:ok, nil} end)
@@ -107,7 +123,8 @@ defmodule BotArmyFitness.SessionProposalTest do
 
     test "a movement you named is not replaced by last time's" do
       stub(WorkoutStoreMock, :list, fn _ ->
-        {:ok, [row(%{"plan" => Map.merge(row(%{})["plan"], %{"a" => "TGU 5/side", "b" => "Plyo 10"})})]}
+        {:ok,
+         [row(%{"plan" => Map.merge(row(%{})["plan"], %{"a" => "TGU 5/side", "b" => "Plyo 10"})})]}
       end)
 
       {:ok, params, from} = SessionProposal.fill(%{"a" => "row 500"}, opts())
@@ -216,7 +233,9 @@ defmodule BotArmyFitness.SessionProposalTest do
     end
 
     test "is read for the movements alone when only the numbers were given" do
-      stub(WorkoutStoreMock, :list, fn _ -> {:ok, [row(%{"plan" => Map.put(row(%{})["plan"], "a", "TGU 5/side")})]} end)
+      stub(WorkoutStoreMock, :list, fn _ ->
+        {:ok, [row(%{"plan" => Map.put(row(%{})["plan"], "a", "TGU 5/side")})]}
+      end)
 
       {:ok, params, from} =
         SessionProposal.fill(%{"minutes" => 5, "zone" => %{"lo" => 120, "hi" => 140}}, opts())
@@ -269,6 +288,61 @@ defmodule BotArmyFitness.SessionProposalTest do
         SessionProposal.fill(%{}, workout_store: WorkoutStoreMock, hr_store: HrStoreMock)
 
       assert from["minutes_source"] == "default"
+    end
+  end
+
+  describe "the routine" do
+    test "a session with no blocks and no pair is written as a plan of phases" do
+      no_history()
+
+      {:ok, params, from} =
+        SessionProposal.fill(
+          %{"minutes" => 20, "zone" => %{"lo" => 120, "hi" => 140}},
+          opts(coach_session: session())
+        )
+
+      assert [%{"kind" => "warmup"} | _] = params["steps"]
+      assert List.last(params["steps"])["kind"] == "cooldown"
+      assert from["steps_source"] == "default"
+      # A routine answers its own movements, so the pair is not also set: two plans in one
+      # answer is two workouts under one name.
+      refute Map.has_key?(params, "a")
+      assert from["movements_source"] == nil
+    end
+
+    test "a last plan of two movements does not stop today's plan from being written" do
+      # Measured live on 0.21.2: her newest workout was an EMOM, its two movements were
+      # inherited, and the door then read the inherited pair as one the caller had asked
+      # for -- so the plan was never built and every session was an EMOM for ever.
+      no_history()
+
+      {:ok, params, from} =
+        SessionProposal.fill(
+          %{"minutes" => 20, "zone" => %{"lo" => 120, "hi" => 140}},
+          Keyword.put(
+            opts(coach_session: session()),
+            :last_plan,
+            %{"minutes" => 20, "zone" => %{"lo" => 120, "hi" => 140}, "a" => "TGU", "b" => "Plyo"}
+          )
+        )
+
+      assert is_list(params["steps"])
+      assert from["steps_source"] == "default"
+      refute Map.has_key?(params, "a")
+    end
+
+    test "two movements the caller named are an EMOM and win over a plan" do
+      no_history()
+
+      {:ok, params, from} =
+        SessionProposal.fill(
+          %{"minutes" => 20, "a" => "TGU", "b" => "Plyo"},
+          opts(coach_session: session())
+        )
+
+      refute Map.has_key?(params, "steps")
+      assert from["movements_source"] == "given"
+      assert from["steps_source"] == nil
     end
   end
 end

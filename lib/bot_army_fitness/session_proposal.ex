@@ -83,11 +83,12 @@ defmodule BotArmyFitness.SessionProposal do
     # two exercises would leave the card saying "EMOM 1" and nothing to do in it. Never
     # invented, though -- there is no default movement, because the bot does not know what
     # your body is for.
-    {params, movements_from} = movements(params, last)
+    # The routine first, because the two movements are the *alternative* to one: a plan
+    # written in blocks does not also alternate two of them, and a card that showed both
+    # would be offering a person two different workouts under one name.
+    {params, steps_from} = steps(params, opts, minutes, zone, movements_given?(params))
 
-    # Asked last, because it is the one answer that reads the coach as well as the log, and
-    # a caller that named its own blocks never pays for it.
-    {params, steps_from} = steps(params, opts, minutes, zone)
+    {params, movements_from} = movements(params, last)
 
     {:ok,
      params
@@ -106,19 +107,32 @@ defmodule BotArmyFitness.SessionProposal do
   defp maybe_report(provenance, _key, false, _value), do: provenance
   defp maybe_report(provenance, key, true, value), do: Map.put(provenance, key, value)
 
+  # A routine answers the movements in its own blocks, so nothing is added here: an EMOM's
+  # two movements beside a twelve-block cycle would be two plans in one answer.
   defp movements(params, last) do
-    if given?(params, "a") or given?(params, "b") do
-      {params, "given"}
-    else
-      plan = if is_map(last), do: last["plan"] || %{}, else: %{}
-
-      if is_binary(plan["a"]) or is_binary(plan["b"]) do
-        {params |> maybe_put("a", plan["a"]) |> maybe_put("b", plan["b"]), "last_plan"}
-      else
+    cond do
+      is_list(params["steps"]) ->
         {params, nil}
-      end
+
+      movements_given?(params) ->
+        {params, "given"}
+
+      true ->
+        inherited(params, last)
     end
   end
+
+  defp inherited(params, last) do
+    plan = if is_map(last), do: last["plan"] || %{}, else: %{}
+
+    if is_binary(plan["a"]) or is_binary(plan["b"]) do
+      {params |> maybe_put("a", plan["a"]) |> maybe_put("b", plan["b"]), "last_plan"}
+    else
+      {params, nil}
+    end
+  end
+
+  defp movements_given?(params), do: given?(params, "a") or given?(params, "b")
 
   defp maybe_put(params, _key, value) when not is_binary(value), do: params
   defp maybe_put(params, key, value), do: Map.put_new(params, key, value)
@@ -140,7 +154,7 @@ defmodule BotArmyFitness.SessionProposal do
   # A routine the caller wrote is passed through untouched: validating it is the session
   # model's refusal to make, and a proposal that quietly replaced it would start a session
   # nobody asked for.
-  defp steps(params, opts, minutes, zone) do
+  defp steps(params, opts, minutes, zone, emom?) do
     cond do
       is_list(params["steps"]) ->
         {params, "given"}
@@ -148,7 +162,7 @@ defmodule BotArmyFitness.SessionProposal do
       # Two movements named is an EMOM, and an EMOM is the whole plan: alternating them is
       # what the session does. Building a phased routine over the top would replace the
       # workout the caller wrote with one this module made up.
-      given?(params, "a") or given?(params, "b") ->
+      emom? ->
         {params, nil}
 
       true ->
