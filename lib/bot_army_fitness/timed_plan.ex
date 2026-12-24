@@ -32,7 +32,7 @@ defmodule BotArmyFitness.TimedPlan do
   given rather than computing a ramp it was never told about.
   """
 
-  alias BotArmyFitness.{ExerciseCatalog, Gear}
+  alias BotArmyFitness.{ExerciseCatalog, Gear, MovementGuide}
 
   # The standing shape, stated once. A tenth of the session for each end, bounded so a
   # twenty-minute session is not all warm-up and an hour is not five minutes of it.
@@ -113,9 +113,11 @@ defmodule BotArmyFitness.TimedPlan do
     if is_list(slots) and slots != [] do
       available = Map.get(opts, "available")
 
+      gear = Map.get(session, "gear") || Gear.state()
+
       picks =
         slots
-        |> Enum.map(&pick(&1, available))
+        |> Enum.map(&pick(&1, available, gear))
         |> Enum.reject(&is_nil/1)
 
       # Two movements is the floor for a circuit: one movement is a timer, and the person
@@ -126,28 +128,47 @@ defmodule BotArmyFitness.TimedPlan do
     end
   end
 
-  defp pick(slot, available) do
-    slot["options"]
-    |> List.wrap()
-    |> Enum.find(fn value -> here?(value, available) end)
-    |> case do
-      nil -> nil
-      # `label/1` answers a string for anything it is handed (`to_string/1` for a movement
-      # the menu does not know), so there is no `|| value` fallback here to get wrong.
-      value -> %{"value" => value, "label" => ExerciseCatalog.label(value)}
+  # The coach's own pick, when it is there. `Coach.plan/3` chose it with the room **and** the
+  # machine's position in front of it, and her recent movement first; re-picking here from
+  # the room's equipment alone is how a plan for a room whose MaxPRO stands on the floor led
+  # with a lat pulldown (Abby, mid-session, 2026-12-24: "how do I do a lat pull down if I do
+  # not have the equipment at Louiza place").
+  #
+  # Three cases, because they are three different facts:
+  #
+  #   * a `"pick"` value -- the coach looked and something is ready: use it
+  #   * `"pick" => nil` -- the coach looked and the slot is waiting on a piece: drop it,
+  #     which is what "a slot nobody can fill is dropped" means
+  #   * no `"pick"` key -- nobody checked the machine, so check the room and the position
+  #     here (`fitness.session.start` with a hand-made session, and every test)
+  defp pick(slot, available, gear) do
+    case Map.get(slot, "pick") do
+      value when is_binary(value) ->
+        movement(value)
+
+      nil ->
+        if is_map_key(slot, "pick"), do: nil, else: first_ready(slot["options"], available, gear)
+
+      _other ->
+        first_ready(slot["options"], available, gear)
     end
   end
 
-  # `nil` means "never checked off", and it is a room with everything in it rather than a
-  # room with nothing: that distinction is the whole reason the store answers `nil` at all.
-  defp here?(_value, available) when is_nil(available), do: true
-
-  defp here?(value, available) when is_list(available) do
-    equipment = ExerciseCatalog.equipment_for(value)
-    equipment == nil or equipment in available
+  defp first_ready(options, available, gear) do
+    options
+    |> List.wrap()
+    |> Enum.find(fn value ->
+      ExerciseCatalog.available?(value, available) and Gear.ready?(value, gear)
+    end)
+    |> case do
+      nil -> nil
+      value -> movement(value)
+    end
   end
 
-  defp here?(_value, _available), do: true
+  # `label/1` answers a string for anything it is handed (`to_string/1` for a movement the
+  # menu does not know), so there is no `|| value` fallback here to get wrong.
+  defp movement(value), do: %{"value" => value, "label" => ExerciseCatalog.label(value)}
 
   # One pass of the middle: each movement, then a rest. `Session` repeats this until the
   # cool-down window opens, so the list here is one cycle and not the whole session.
@@ -191,61 +212,109 @@ defmodule BotArmyFitness.TimedPlan do
     moves
     |> Enum.map(fn move ->
       [
-        %{"name" => move["label"], "seconds" => work, "kind" => "work"},
+        %{
+          "name" => move["label"],
+          "value" => move["value"],
+          "seconds" => work,
+          "kind" => "work"
+        },
+        # A rest is the absence of a movement, so it carries no `value` at all: an absent
+        # key is "there is nothing here", which is a different fact from a movement nobody
+        # could name.
         %{"name" => "rest", "seconds" => rest, "kind" => "rest"}
       ]
     end)
     |> List.flatten()
   end
 
-  # Three rising windows, so the warm-up is something to walk into rather than a wait. The
-  # last one ends at the bottom of the work window, which is where the first work block
-  # starts: the ramp and the plan meet at the same number.
-  defp warmup_steps(minutes, lo) do
-    third = div(minutes * 60, 3)
-    ramp = max(lo - 30, @warmup_floor)
+  # The warm-up climbs in five blocks, and each block is a movement a person can do rather
+  # than a word for a feeling. "mobility" and "easy cardio" told nobody what to do with
+  # their body (Abby, mid-session, 2026-12-24: "mobility, warmup does not tell us anything
+  # useful"); a march and a cat-cow do.
+  #
+  # First third a march, the middle third three small pieces split evenly, last third a
+  # faster march. The windows rise across the whole warm-up and the last one ends where the
+  # work window begins, so the ramp and the plan meet at the same number.
+  @warmup_moves ~w(march arm_circles cat_cow hip_hinge fast_march)
+  @warmup_ninths [3, 1, 1, 1, 3]
+  # How far above the work window's bottom the ramp starts.
+  @warmup_span 30
 
-    [
+  defp warmup_steps(minutes, lo) do
+    total = minutes * 60
+    parts = Enum.map(@warmup_ninths, &div(total * &1, 9))
+    # The last block carries the rounding, so the warm-up is exactly the length it says.
+    parts = List.update_at(parts, -1, &(&1 + total - Enum.sum(parts)))
+
+    @warmup_moves
+    |> Enum.zip(parts)
+    |> Enum.zip(ramp_windows(length(@warmup_moves), lo))
+    |> Enum.map(fn {{value, seconds}, zone} ->
       %{
-        "name" => "easy cardio",
-        "seconds" => third,
+        "name" => MovementGuide.name(value) || ExerciseCatalog.label(value),
+        "value" => value,
+        "seconds" => seconds,
         "kind" => "warmup",
-        "zone" => %{"lo" => ramp, "hi" => ramp + 10}
-      },
-      %{
-        "name" => "mobility",
-        "seconds" => third,
-        "kind" => "warmup",
-        "zone" => %{"lo" => ramp + 10, "hi" => ramp + 20}
-      },
-      %{
-        "name" => "ramp up",
-        "seconds" => minutes * 60 - third * 2,
-        "kind" => "warmup",
-        "zone" => %{"lo" => ramp + 20, "hi" => lo}
+        "zone" => zone
       }
-    ]
+    end)
   end
 
-  # The way back down, in two blocks: the work window's top first, the floor last. A
-  # cool-down that asked for the work window would be a third work block with a nicer name.
+  # Rising, non-overlapping windows from `max(lo - 30, 60)` up to `lo`, one per block. The
+  # last one ends at the work window's bottom rather than near it: a warm-up that stops
+  # short of the work leaves the wearer to walk the last step on their own.
+  defp ramp_windows(count, lo) do
+    ramp = max(lo - @warmup_span, @warmup_floor)
+
+    for i <- 0..(count - 1) do
+      bottom = ramp + div((lo - ramp) * i, count)
+      top = if i == count - 1, do: lo, else: ramp + div((lo - ramp) * (i + 1), count)
+      %{"lo" => bottom, "hi" => top}
+    end
+  end
+
+  # The way back down, in three blocks, each a movement: a slow walk, then two stretches
+  # held long enough to be worth doing. A cool-down that asked for the work window would be
+  # a third work block with a nicer name, so the windows fall: the work window's top first,
+  # the ramp's floor last.
+  @cooldown_moves ~w(slow_walk childs_pose knee_hug)
+  @cooling 15
+
   defp cooldown_steps(minutes, lo) do
-    half = div(minutes * 60, 2)
-    floor = max(lo - 30, @warmup_floor)
+    total = minutes * 60
+    first = div(total, 2)
+    rest = total - first
+    second = div(rest, 2)
+    parts = [first, second, rest - second]
+    floor = max(lo - @warmup_span, @warmup_floor)
+    windows = cooldown_windows(length(@cooldown_moves), lo, floor)
+
+    @cooldown_moves
+    |> Enum.zip(parts)
+    |> Enum.zip(windows)
+    |> Enum.map(fn {{value, seconds}, zone} ->
+      %{
+        "name" => MovementGuide.name(value) || ExerciseCatalog.label(value),
+        "value" => value,
+        "seconds" => seconds,
+        "kind" => "cooldown",
+        "zone" => zone
+      }
+    end)
+  end
+
+  # The first block sits at the top of the work window; the rest share what is below it,
+  # falling. A cool-down is a way down, so the windows descend rather than climb.
+  defp cooldown_windows(count, lo, floor) do
+    top = lo - @cooling
 
     [
-      %{
-        "name" => "easy walk",
-        "seconds" => half,
-        "kind" => "cooldown",
-        "zone" => %{"lo" => lo - 15, "hi" => lo}
-      },
-      %{
-        "name" => "floor stretch",
-        "seconds" => minutes * 60 - half,
-        "kind" => "cooldown",
-        "zone" => %{"lo" => floor, "hi" => lo - 15}
-      }
+      %{"lo" => top, "hi" => lo}
+      | for i <- 0..(count - 2) do
+          hi = top - div((top - floor) * i, count - 1)
+          bottom = floor + div((top - floor) * (count - 2 - i), count - 1)
+          %{"lo" => bottom, "hi" => hi}
+        end
     ]
   end
 

@@ -234,7 +234,7 @@ defmodule BotArmyFitness.ExerciseCatalogTest do
       refute ExerciseCatalog.works?("cable_chest_press", "not_a_group")
 
       assert ExerciseCatalog.exercises_for_group("chest") |> Enum.map(& &1["value"]) ==
-               ~w(cable_chest_press cable_fly floor_press dip dip_hold_top dip_bar_push_up push_up)
+               ~w(cable_chest_press cable_fly floor_press dip dip_hold_top dip_bar_push_up incline_push_up push_up)
     end
 
     test "the broad areas partition the groups, with none left out and none counted twice" do
@@ -285,21 +285,27 @@ defmodule BotArmyFitness.ExerciseCatalogTest do
              }
     end
 
-    test "every movement value the vocabulary names exists, and the gym has sixty-three" do
-      assert length(ExerciseCatalog.exercises()) == 63
+    test "every movement value the vocabulary names exists, and the gym has sixty-seven" do
+      # 0.22.0 added the four movements a chair and a rug buy back: `floor_angels` and
+      # `kb_curl` for Louiza's room, then `incline_push_up` and `chair_squat` once Abby
+      # confirmed the chair. Sixty-three was the count before them.
+      assert length(ExerciseCatalog.exercises()) == 67
 
       counts =
         ExerciseCatalog.equipment()
         |> Map.new(&{&1["value"], length(ExerciseCatalog.by_equipment(&1["value"]))})
 
+      # Counted by "what can this piece do" rather than "what is this movement filed under",
+      # so the chair's three include the Bulgarian split squat it lends a seat to.
       assert counts == %{
                "maxpro" => 17,
                "dumbbells" => 15,
-               "kettlebell" => 7,
+               "kettlebell" => 8,
                "mace" => 8,
                "dip_bars" => 6,
                "pull_up_bar" => 7,
-               "floor" => 3
+               "chair" => 3,
+               "floor" => 4
              }
     end
 
@@ -309,7 +315,7 @@ defmodule BotArmyFitness.ExerciseCatalogTest do
       # are the ones that work when the cable is busy, the bell is loaded for something else
       # and the bars are folded away.
       assert ExerciseCatalog.by_equipment("floor") |> Enum.map(& &1["value"]) ==
-               ~w(plank push_up glute_bridge)
+               ~w(floor_angels plank push_up glute_bridge)
 
       for movement <- ~w(plank push_up glute_bridge) do
         assert ExerciseCatalog.load_kind("floor") == "bodyweight"
@@ -355,7 +361,7 @@ defmodule BotArmyFitness.ExerciseCatalogTest do
 
     test "the menu names the equipment that is actually here" do
       assert ExerciseCatalog.equipment() |> Enum.map(& &1["value"]) ==
-               ~w(maxpro dumbbells kettlebell mace dip_bars pull_up_bar floor)
+               ~w(maxpro dumbbells kettlebell mace dip_bars pull_up_bar chair floor)
 
       assert WorkoutTypes.values() |> Enum.member?("strength")
     end

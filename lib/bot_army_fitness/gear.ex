@@ -74,6 +74,30 @@ defmodule BotArmyFitness.Gear do
   @spec place?(term()) :: boolean()
   def place?(place), do: place in @places
 
+  # What a room holds when nobody has checked anything off in it. `nil` from the equipment
+  # store means "never checked off", and until 0.22.0 every plan read that as the whole
+  # gym -- so a plan for Louiza's flat led a pull day with a lat pulldown, which is a wall
+  # and a cable she does not have. Measured there, 2026-12-24: a kettlebell and a floor.
+  #
+  # `home` stays the whole gym, because that is the room the catalog describes and the only
+  # one with the MaxPRO, the bars and the rack. A place this module does not know also gets
+  # the whole gym: the doors refuse unknown places (`{:error, :bad_place}`), so reaching
+  # here with one means a caller that already went wrong, and inventing a smaller gym for
+  # it would hide that.
+  @louiza_equipment ~w(kettlebell chair floor)
+
+  @doc """
+  What a room has when its equipment has never been checked off.
+
+  A place with a kettlebell and a floor is not a place with a cable column, and the
+  difference is the whole point: an unchecked room used to answer "everything", which is
+  how a lat pulldown was prescribed to somebody with a bell and a rug.
+  """
+  @spec room_equipment(String.t()) :: [String.t()]
+  def room_equipment("louiza"), do: @louiza_equipment
+  def room_equipment(place) when place in @places, do: ExerciseCatalog.equipment_values()
+  def room_equipment(_other), do: ExerciseCatalog.equipment_values()
+
   @doc """
   The state of the room, as a plan reads it.
 

@@ -16,8 +16,7 @@ defmodule BotArmyFitness.Handlers.SessionHandler do
   keep its own copy of a fitness fact.
   """
 
-  alias BotArmyFitness.Session
-  alias BotArmyFitness.SessionProposal
+  alias BotArmyFitness.{MovementGuide, Session, SessionProposal}
   alias BotArmyFitness.SessionServer
   alias BotArmyLibraryRuntime.NATS.Reply
   alias BotArmyLibraryRuntime.NATS.Requirements
@@ -71,7 +70,7 @@ defmodule BotArmyFitness.Handlers.SessionHandler do
       [] ->
         case SessionServer.state(body["session_id"], bpm_of(body), at_of(body)) do
           {:ok, %{snapshot: snapshot, finished: finished}} ->
-            Reply.ok(Map.put(snapshot, "finished", finished))
+            Reply.ok(snapshot |> Map.merge(how(snapshot)) |> Map.put("finished", finished))
 
           {:error, _} ->
             not_found(body["session_id"])
@@ -84,6 +83,17 @@ defmodule BotArmyFitness.Handlers.SessionHandler do
           missing
         )
     end
+  end
+
+  # What to do with the body, beside the name of the block. A name is only useful to
+  # somebody who already knows the movement, and this is the line a person reads while
+  # standing over a kettlebell: `nil` for a rest (there is nothing to do), and `next_how`
+  # so a rest can teach the block it is making room for.
+  defp how(snapshot) do
+    %{
+      "how" => MovementGuide.how(snapshot["value"]),
+      "next_how" => MovementGuide.how(snapshot["next_value"])
+    }
   end
 
   @doc "Leave early; the clock is what normally ends a session."

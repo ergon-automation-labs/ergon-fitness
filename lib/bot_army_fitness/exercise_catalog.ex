@@ -143,6 +143,10 @@ defmodule BotArmyFitness.ExerciseCatalog do
     },
     %{"value" => "dip_bars", "label" => "Dip bars", "load" => @bodyweight},
     %{"value" => "pull_up_bar", "label" => "Pull-up bar", "load" => @bodyweight},
+    # A chair is a piece of gym equipment in every room that has no rack: it is a bench for a
+    # split squat, an incline for a push-up, and the bottom of a squat. Added 0.22.0 with
+    # Louiza's room, which Abby confirmed has "a kettlebell, a sturdy chair and the floor".
+    %{"value" => "chair", "label" => "Sturdy chair", "load" => @bodyweight},
     # The piece that needs no setting up, and the one every other piece stands on. It is
     # last because it is the fallback — when the cable is busy, the bell is too heavy and
     # the bars are folded away, a press, a brace and a bridge still need nothing but the
@@ -418,6 +422,10 @@ defmodule BotArmyFitness.ExerciseCatalog do
       "value" => "bulgarian_split_squat",
       "label" => "Bulgarian split squat",
       "equipment" => "dumbbells",
+      # The back foot is what this movement needs a piece for, and a chair seat holds a foot
+      # as well as a bench does: a flat with a bell and a chair is not a room where this
+      # movement is impossible.
+      "also" => ["chair"],
       "activity" => "strength",
       "measure" => "reps",
       "min" => 8,
@@ -493,6 +501,20 @@ defmodule BotArmyFitness.ExerciseCatalog do
       "min" => 10,
       "max" => 15,
       "muscles" => %{"main" => ["rear_delts"], "also" => ["upper_back"]}
+    },
+    # The rear shoulders without a weight and without the cable: a room with a floor and
+    # nothing else still has something to do for this slot. Added 0.22.0 because Louiza's
+    # room left the slot empty and a slot nobody can fill is a shorter session wearing the
+    # method's name.
+    %{
+      "value" => "floor_angels",
+      "label" => "Floor angels",
+      "equipment" => "floor",
+      "activity" => "strength",
+      "measure" => "reps",
+      "min" => 10,
+      "max" => 20,
+      "muscles" => %{"main" => ["rear_delts"], "also" => ["upper_back", "traps"]}
     },
     %{
       "value" => "dumbbell_shrug",
@@ -579,6 +601,18 @@ defmodule BotArmyFitness.ExerciseCatalog do
       "min" => 8,
       "max" => 12,
       "muscles" => %{"main" => ["lats", "upper_back"], "also" => ["biceps", "forearms"]}
+    },
+    # The bell's own curl, so the biceps slot is not a cable-only slot: the sides of the
+    # handle are two hands' worth of grip, which is what makes it curl-able at all.
+    %{
+      "value" => "kb_curl",
+      "label" => "Kettlebell curl",
+      "equipment" => "kettlebell",
+      "activity" => "strength",
+      "measure" => "reps",
+      "min" => 8,
+      "max" => 12,
+      "muscles" => %{"main" => ["biceps"], "also" => ["forearms"]}
     },
     %{
       "value" => "kb_romanian_deadlift",
@@ -875,6 +909,36 @@ defmodule BotArmyFitness.ExerciseCatalog do
       }
     },
     %{
+      "value" => "incline_push_up",
+      "label" => "Incline push-up",
+      "equipment" => "chair",
+      "activity" => "strength",
+      "measure" => "reps",
+      "min" => 8,
+      "max" => 20,
+      "tip" =>
+        "The higher the hands, the easier the press. Chair against a wall, hands on the seat, body in one line.",
+      "muscles" => %{
+        "main" => ["chest"],
+        "also" => ["triceps", "front_delts", "abs"]
+      }
+    },
+    %{
+      "value" => "chair_squat",
+      "label" => "Chair squat",
+      "equipment" => "chair",
+      "activity" => "strength",
+      "measure" => "reps",
+      "min" => 10,
+      "max" => 20,
+      "tip" =>
+        "Sit back until you touch the seat, then stand tall. Hold the bell at your chest to make it hard.",
+      "muscles" => %{
+        "main" => ["quads", "glutes"],
+        "also" => ["hamstrings", "abs"]
+      }
+    },
+    %{
       "value" => "push_up",
       "label" => "Push-up",
       "equipment" => "floor",
@@ -1067,7 +1131,7 @@ defmodule BotArmyFitness.ExerciseCatalog do
   @doc "The movements a piece of equipment makes possible, in menu order."
   @spec by_equipment(term()) :: [map()]
   def by_equipment(equipment_value) do
-    Enum.filter(@exercises, &(&1["equipment"] == equipment_value))
+    Enum.filter(@exercises, &(equipment_value in pieces_for(&1["value"])))
   end
 
   @doc "One movement by its value, or `nil` for a name this gym does not have."
@@ -1236,6 +1300,42 @@ defmodule BotArmyFitness.ExerciseCatalog do
   @doc "What a number on a piece of equipment can mean. The values `load` may take."
   @spec load_kinds() :: [String.t()]
   def load_kinds, do: [@kg, @level, @bodyweight]
+
+  @doc """
+  Every piece that can make this movement possible: its own, then the `"also"` pieces.
+
+  A movement has one home piece — that is where its load comes from, and changing it would
+  change what a logged set means — but a room is not refused a movement it can clearly do.
+  The Bulgarian split squat is a dumbbell movement whose back foot stands on anything as
+  tall as a chair.
+  """
+  @spec pieces_for(term()) :: [String.t()]
+  def pieces_for(value) do
+    case exercise(value) do
+      nil -> []
+      exercise -> Enum.reject([exercise["equipment"] | List.wrap(exercise["also"])], &is_nil/1)
+    end
+  end
+
+  @doc """
+  Whether a room whose equipment was checked off as `available` can do this movement.
+
+  `nil` is a room nobody has checked off, and it is a room with everything in it — the
+  distinction the equipment store exists to keep. A movement this gym does not know is not
+  refused here: an unknown name is a caller's mistake, and the session model is the door
+  that refuses it.
+  """
+  @spec available?(term(), [String.t()] | nil) :: boolean()
+  def available?(_value, nil), do: true
+
+  def available?(value, available) when is_list(available) do
+    case pieces_for(value) do
+      [] -> true
+      pieces -> Enum.any?(pieces, &(&1 in available))
+    end
+  end
+
+  def available?(_value, _available), do: true
 
   @doc "The piece of equipment a movement belongs to, or `nil` for a name outside this gym."
   @spec equipment_for(term()) :: String.t() | nil

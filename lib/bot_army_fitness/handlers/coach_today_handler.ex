@@ -62,7 +62,6 @@ defmodule BotArmyFitness.Handlers.CoachTodayHandler do
 
   alias BotArmyFitness.{
     Coach,
-    ExerciseCatalog,
     Gear,
     GearSetupStore,
     HouseholdDay,
@@ -142,7 +141,10 @@ defmodule BotArmyFitness.Handlers.CoachTodayHandler do
          {:ok, position} <- gear_position(tenant_id, place),
          {:ok, checked} <- equipment(tenant_id, place) do
       gear = Gear.state(history, position)
-      available = checked || ExerciseCatalog.equipment_values()
+      # `nil` is "nobody checked anything off", and it used to mean the whole gym in every
+      # room. It means the room's own default now: `home` is still everything, and Louiza's
+      # flat is a kettlebell and a floor (0.22.0).
+      available = checked || Gear.room_equipment(place)
 
       {:ok,
        session

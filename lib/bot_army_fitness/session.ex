@@ -230,6 +230,11 @@ defmodule BotArmyFitness.Session do
            {:ok, zone} <- step_zone(step, i) do
         entry =
           %{"name" => String.trim(name), "seconds" => seconds}
+          # The movement's own value rides along untouched: the name is what a person
+          # reads, and the value is what a page looks the movement up by and what a log
+          # records. A plan written by `TimedPlan` has one on every movement block; a
+          # caller's own routine has none, and an absent key stays absent.
+          |> put_unless_nil("value", Map.get(step, "value") || Map.get(step, :value))
           |> put_unless_nil("kind", kind)
           |> put_unless_nil("zone", zone)
 
@@ -448,13 +453,21 @@ defmodule BotArmyFitness.Session do
     # that names a movement when the cool-down is what comes, is a page telling a person to
     # expect the wrong thing next.
     ahead_ms = if s.hold_pin == nil, do: block_end(region, in_region) - in_region, else: 0
-    {next, next_kind} = ahead(s, steps, into + ahead_ms, wall + ahead_ms)
+    # `into` is a position inside one region and the cool-down's start is a position in the
+    # session, so the two cannot be compared: a region-local 1620 s is not the session's
+    # 1620 s. `into + ahead_ms` is where the plan's own clock will be when this block ends,
+    # which is the number the cool-down's start is measured against.
+    {next_block, next_kind} = successor(s, steps, into, ahead_ms, wall)
 
     %{
       "step" => index + 1,
       "of_steps" => length(region),
       "name" => current["name"],
-      "next" => next,
+      # The movement's own value, so a page does not have to match a label back to a
+      # movement to show what to do with the body. Absent on a rest, which has none.
+      "value" => current["value"],
+      "next" => next_block["name"],
+      "next_value" => next_block["value"],
       "left_s" => left,
       "kind" => kind_of(current),
       # The block just before this one, so a rest that has just ended is recognisable: that
@@ -472,7 +485,11 @@ defmodule BotArmyFitness.Session do
       "step" => rem(r - 1, 2) + 1,
       "of_steps" => 2,
       "name" => movement(s.a, s.b, r),
+      # An EMOM's two movements arrived as names, not values, so there is no value to
+      # carry and a page shows the name it was given.
+      "value" => nil,
       "next" => movement(s.a, s.b, r + 1),
+      "next_value" => nil,
       "left_s" => 60 - rem(div(elapsed_ms(s, now), 1_000), 60),
       "kind" => "work",
       "next_kind" => "work",
@@ -515,15 +532,36 @@ defmodule BotArmyFitness.Session do
     if coda == [], do: 0, else: max(sum_ms(prelude), s.minutes * 60_000 - sum_ms(coda))
   end
 
-  # The block that begins where this one ends, named -- or nothing, when the plan is over.
-  defp ahead(s, steps, into, wall) do
-    if wall >= s.minutes * 60_000 do
-      {nil, nil}
-    else
-      {region, in_region} = place(s, steps, into, wall)
-      {index, _left} = position(region, in_region)
-      block = Enum.at(region, index)
-      {block["name"], kind_of(block)}
+  # The block that begins where this one ends -- or `%{}` (no name, no value) when the plan
+  # is over, because "nothing comes next" is not a block.
+  defp successor(s, steps, into, ahead_ms, wall) do
+    %{coda: coda} = regions(steps)
+    # Where the plan's clock will be when this block ends: the block the page is standing on
+    # is replaced by whatever the plan holds at that instant.
+    at = into + ahead_ms
+
+    cond do
+      at >= s.minutes * 60_000 ->
+        {%{}, nil}
+
+      # The cool-down starts on the wall clock, not on the plan's, so a block that would
+      # begin at or after that second never plays: the cool-down is what comes next. This is
+      # not a transient -- it is the last block of the cycle being cut by the end of the
+      # session, and naming the movement there promises a set nobody will be shown (eir,
+      # 0.21.8: 30 of 300 random sessions at rest->cooldown).
+      #
+      # `holds_ms` is the conversion between the two clocks, because it is exactly how far
+      # the plan sits behind real time: the plan will be at `at` when the wall clock reads
+      # `at + holds_ms`. Comparing a plan position with a wall instant without it would
+      # call a block "cut by the cool-down" whenever the session had held at all.
+      coda != [] and at >= coda_at(s, steps) - s.holds_ms ->
+        {List.first(coda), "cooldown"}
+
+      true ->
+        {region, in_region} = place(s, steps, at, wall + ahead_ms)
+        {index, _left} = position(region, in_region)
+        block = Enum.at(region, index)
+        {block, kind_of(block)}
     end
   end
 
@@ -751,7 +789,7 @@ defmodule BotArmyFitness.Session do
             holds_ms: max(s.holds_ms, elapsed_ms(s, now) - s.hold_pin)
         }
 
-      hot? and step(s, now)["kind"] == "work" and step(s, now)["prev_kind"] == "rest" ->
+      hot? and at_rest_end?(s, steps, now) ->
         start_hold(s, now)
 
       true ->
@@ -760,6 +798,29 @@ defmodule BotArmyFitness.Session do
   end
 
   defp hold(s, _bpm, _now), do: s
+
+  # The one instant a hold may begin: the plan has just crossed a rest's end.
+  #
+  # "The previous block is a rest" is not that instant — in a cycle of work and rest the
+  # previous block is a rest for every work block after the first, so a guard written that
+  # way opened a hold in the *middle* of a set and pinned the plan at the block's start,
+  # which quietly took the set back. The test has to be about the clock: the work block has
+  # only just begun. (Found by eir's 300-session property test; the same shape as RMSSD's
+  # "adjacency is a question about the clock".)
+  @just_started_ms 1_500
+
+  defp at_rest_end?(s, steps, now) do
+    into = plan_ms(s, now)
+    {region, in_region} = place(s, steps, into, elapsed_ms(s, now))
+    {index, left} = position(region, in_region)
+    block = Enum.at(region, index)
+
+    # `left` is whole seconds, rounded up, so this is "the block has just begun" rather than
+    # a millisecond comparison of two different units -- the arithmetic that made the first
+    # version of this guard silently never fire.
+    index > 0 and kind_of(block) == "work" and kind_of(Enum.at(region, index - 1)) == "rest" and
+      left >= block["seconds"] - div(@just_started_ms + 999, 1_000)
+  end
 
   # Stop the plan where it is at the rest's end, and remember the real instant the hold began
   # so the stretch can be measured rather than counted.
@@ -946,7 +1007,16 @@ defmodule BotArmyFitness.Session do
       "held_s" => div(s.hold_ms, 1_000),
       "chain" => chain(s, now),
       "movement" => here["name"],
+      # The movement's value beside its name: the label is what a person reads, the value is
+      # what a page can look things up by and what a log records.
+      "value" => here["value"],
       "next" => here["next"],
+      "next_value" => here["next_value"],
+      # The whole clock, block for block, in the same shape `session.start` answered with.
+      # A page that joins a session already running cannot rebuild the blocks from
+      # `movement` and `next`, and a briefing that names only the next two is a briefing
+      # that leaves the rest a surprise.
+      "steps" => s.steps,
       "bpm" => bpm,
       "closeness" => closeness(s, bpm),
       "verdict" => top_line(s, now, bpm),

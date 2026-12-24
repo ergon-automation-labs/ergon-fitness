@@ -53,17 +53,64 @@ defmodule BotArmyFitness.TimedPlanTest do
     end
 
     test "the warm-up climbs, it does not sit at one heart rate" do
-      # A warm-up at one number for three minutes is a wait. Three windows, each starting
+      # A warm-up at one number for three minutes is a wait. Five windows, each starting
       # where the last ended, and the last one ending at the bottom of the work window.
       plan = build!(session([["push_up"], ["dip"]]), 20)
       warmup = Enum.filter(plan["steps"], &(&1["kind"] == "warmup"))
 
-      assert length(warmup) == 3
-      assert Enum.map(warmup, & &1["zone"]["lo"]) == [90, 100, 110]
+      assert length(warmup) == 5
+      assert Enum.map(warmup, & &1["zone"]["lo"]) == [90, 96, 102, 108, 114]
       assert List.last(warmup)["zone"]["hi"] == 120
 
       Enum.chunk_every(warmup, 2, 1, :discard)
       |> Enum.each(fn [a, b] -> assert a["zone"]["hi"] == b["zone"]["lo"] end)
+    end
+
+    test "every warm-up block is a movement somebody can do, and a person can read" do
+      # "mobility" and "easy cardio" told nobody what to do with their body (Abby,
+      # 2026-12-24). The warm-up is a march, three small pieces, and a faster march.
+      plan = build!(session([["push_up"], ["dip"]]), 20)
+      warmup = Enum.filter(plan["steps"], &(&1["kind"] == "warmup"))
+
+      assert Enum.map(warmup, & &1["value"]) ==
+               ~w(march arm_circles cat_cow hip_hinge fast_march)
+
+      assert Enum.map(warmup, & &1["name"]) ==
+               ["March in place", "Arm circles", "Cat-cow", "Hip hinges", "Fast march"]
+
+      # Thirds: the march and the fast march are a third each, the middle is split in three.
+      assert Enum.map(warmup, & &1["seconds"]) == [60, 20, 20, 20, 60]
+      assert Enum.sum(Enum.map(warmup, & &1["seconds"])) == 180
+    end
+
+    test "the cool-down is three movements, and its windows fall" do
+      plan = build!(session([["push_up"], ["dip"]]), 20)
+      coda = Enum.filter(plan["steps"], &(&1["kind"] == "cooldown"))
+
+      assert Enum.map(coda, & &1["value"]) == ~w(slow_walk childs_pose knee_hug)
+      assert Enum.map(coda, & &1["name"]) == ["Slow walk", "Child pose", "Knee hug"]
+      assert Enum.sum(Enum.map(coda, & &1["seconds"])) == 180
+
+      # A way down, not a third work block: each window is at or below the one before it.
+      Enum.chunk_every(coda, 2, 1, :discard)
+      |> Enum.each(fn [a, b] -> assert b["zone"]["hi"] <= a["zone"]["hi"] end)
+
+      assert List.first(coda)["zone"]["hi"] == 120
+      assert List.last(coda)["zone"]["lo"] == 90
+    end
+
+    test "every work block carries the movement it asks for, and a rest carries none" do
+      plan = build!(session([["push_up"], ["kb_swing"]]), 20)
+
+      work = Enum.filter(plan["steps"], &(&1["kind"] == "work"))
+      rest = Enum.filter(plan["steps"], &(&1["kind"] == "rest"))
+
+      assert Enum.all?(work, &is_binary(&1["value"]))
+      assert Enum.map(work, & &1["value"]) == ["push_up", "kb_swing"]
+      assert Enum.map(work, & &1["name"]) == ["Push-up", "Two-hand swing"]
+
+      # A rest is the absence of a movement: the key is absent, not null.
+      assert Enum.all?(rest, &(not Map.has_key?(&1, "value")))
     end
 
     test "a longer session keeps every movement at the standing shape" do
@@ -83,6 +130,58 @@ defmodule BotArmyFitness.TimedPlanTest do
 
       assert {:error, {:too_short, 7}} =
                TimedPlan.build(session([["push_up"], ["dip"]]), opts(7))
+    end
+  end
+
+  describe "build/2 -- the coach's pick" do
+    test "a slot that already names its pick is obeyed, machine position and all" do
+      # `Coach.plan/3` picked this with the MaxPRO on the floor: the pulldown needs the wall,
+      # so the row is what the room can do. Re-picking from the equipment alone would put the
+      # pulldown back -- the bug Abby hit mid-session on 2026-12-24.
+      card = %{
+        "label" => "Pull A",
+        "slots" => [
+          %{
+            "slot" => "a vertical pull",
+            "options" => ["lat_pulldown", "pull_up"],
+            "pick" => "kb_row"
+          },
+          %{"slot" => "a row", "options" => ["kb_row"], "pick" => "kb_row"}
+        ]
+      }
+
+      assert {:ok, plan} = TimedPlan.build(card, opts(20))
+      assert plan["moves"] == ["Single-arm row", "Single-arm row"]
+    end
+
+    test "a slot the coach could not fill is dropped, not filled with something else" do
+      card = %{
+        "label" => "Pull A",
+        "slots" => [
+          %{"slot" => "a vertical pull", "options" => ["lat_pulldown"], "pick" => nil},
+          %{"slot" => "a row", "options" => ["kb_row"], "pick" => "kb_row"},
+          %{"slot" => "biceps", "options" => ["kb_curl"], "pick" => "kb_curl"}
+        ]
+      }
+
+      assert {:ok, plan} = TimedPlan.build(card, opts(20))
+      assert plan["moves"] == ["Single-arm row", "Kettlebell curl"]
+    end
+
+    test "a hand-made session is checked against the room and the machine here" do
+      # No `"pick"` key: nobody asked the coach, so the room and the position decide.
+      card =
+        session([["lat_pulldown", "kb_row"], ["cable_row", "kb_row"]])
+        |> Map.put("gear", %{"maxpro" => "floor"})
+
+      room = %{"available" => ["kettlebell", "maxpro", "floor"]}
+
+      assert {:ok, plan} = TimedPlan.build(card, opts(20, room))
+      assert plan["moves"] == ["Single-arm row", "Single-arm row"]
+
+      wall = %{card | "gear" => %{"maxpro" => "wall"}}
+      assert {:ok, plan} = TimedPlan.build(wall, opts(20, room))
+      assert plan["moves"] == ["Lat pulldown", "Seated cable row"]
     end
   end
 

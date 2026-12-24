@@ -82,7 +82,8 @@ defmodule BotArmyFitness.Coach do
             "floor_press",
             "dip",
             "dip_bar_push_up",
-            "push_up"
+            "push_up",
+            "incline_push_up"
           ]
         },
         %{
@@ -149,13 +150,13 @@ defmodule BotArmyFitness.Coach do
           "slot" => "rear shoulders",
           "works" => ["rear_delts", "upper_back"],
           "sets" => @sets,
-          "options" => ["cable_face_pull", "cable_reverse_fly", "rear_delt_fly"]
+          "options" => ["cable_face_pull", "cable_reverse_fly", "rear_delt_fly", "floor_angels"]
         },
         %{
           "slot" => "biceps",
           "works" => ["biceps", "forearms"],
           "sets" => @sets,
-          "options" => ["cable_curl", "dumbbell_curl", "hammer_curl"]
+          "options" => ["cable_curl", "dumbbell_curl", "hammer_curl", "kb_curl"]
         },
         %{
           "slot" => "traps and grip",
@@ -191,7 +192,14 @@ defmodule BotArmyFitness.Coach do
           "slot" => "a press",
           "works" => ["chest", "triceps"],
           "sets" => @sets,
-          "options" => ["floor_press", "dip", "dip_bar_push_up", "cable_chest_press", "push_up"]
+          "options" => [
+            "floor_press",
+            "dip",
+            "dip_bar_push_up",
+            "cable_chest_press",
+            "push_up",
+            "incline_push_up"
+          ]
         },
         %{
           "slot" => "chest on its own",
@@ -217,7 +225,13 @@ defmodule BotArmyFitness.Coach do
           "slot" => "legs",
           "works" => ["quads", "glutes"],
           "sets" => @sets,
-          "options" => ["goblet_squat", "split_squat", "bulgarian_split_squat", "reverse_lunge"]
+          "options" => [
+            "goblet_squat",
+            "split_squat",
+            "bulgarian_split_squat",
+            "reverse_lunge",
+            "chair_squat"
+          ]
         }
       ]
     },
@@ -241,13 +255,13 @@ defmodule BotArmyFitness.Coach do
           "slot" => "rear shoulders",
           "works" => ["rear_delts", "upper_back"],
           "sets" => @sets,
-          "options" => ["cable_reverse_fly", "cable_face_pull", "rear_delt_fly"]
+          "options" => ["cable_reverse_fly", "cable_face_pull", "rear_delt_fly", "floor_angels"]
         },
         %{
           "slot" => "biceps",
           "works" => ["biceps", "forearms"],
           "sets" => @sets,
-          "options" => ["hammer_curl", "dumbbell_curl", "reverse_curl", "cable_curl"]
+          "options" => ["hammer_curl", "dumbbell_curl", "reverse_curl", "cable_curl", "kb_curl"]
         },
         %{
           "slot" => "traps and grip",
@@ -412,13 +426,13 @@ defmodule BotArmyFitness.Coach do
   # A movement is offered when its piece is checked off as around and the room as it stands
   # can do it: a horizontal push on a floor day is not offered at all.
   defp offered?(movement, available, gear) do
-    ExerciseCatalog.equipment_for(movement) in available and Gear.ready?(movement, gear)
+    ExerciseCatalog.available?(movement, available) and Gear.ready?(movement, gear)
   end
 
   # What stands between a movement and the page: the piece if it is not around, otherwise
   # the room's own requirement (the wall attachment).
   defp missing(movement, available) do
-    if ExerciseCatalog.equipment_for(movement) in available,
+    if ExerciseCatalog.available?(movement, available),
       do: Gear.needs(movement) || ExerciseCatalog.equipment_for(movement),
       else: ExerciseCatalog.equipment_for(movement)
   end

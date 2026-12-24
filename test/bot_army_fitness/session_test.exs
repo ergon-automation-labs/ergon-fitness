@@ -426,6 +426,60 @@ defmodule BotArmyFitness.SessionTest do
     end
   end
 
+  describe "the movement, and what to do with the body" do
+    # A plan whose blocks carry their movement's value, the way `TimedPlan` writes one.
+    @valued [
+      %{
+        "name" => "March in place",
+        "value" => "march",
+        "seconds" => 60,
+        "kind" => "warmup",
+        "zone" => %{"lo" => 100, "hi" => 110}
+      },
+      %{"name" => "Two-hand swing", "value" => "kb_swing", "seconds" => 30, "kind" => "work"},
+      %{"name" => "rest", "seconds" => 30, "kind" => "rest"},
+      %{"name" => "Push-up", "value" => "push_up", "seconds" => 30, "kind" => "work"},
+      %{"name" => "rest", "seconds" => 30, "kind" => "rest"},
+      %{
+        "name" => "Slow walk",
+        "value" => "slow_walk",
+        "seconds" => 60,
+        "kind" => "cooldown",
+        "zone" => %{"lo" => 90, "hi" => 110}
+      }
+    ]
+
+    defp valued, do: session(%{"minutes" => 6, "steps" => @valued})
+
+    test "the block's value travels with its name, so a page need not match a label" do
+      snap = Session.snapshot(valued(), @t0, 100)
+
+      assert snap["phase"] == "warmup"
+      assert snap["movement"] == "March in place"
+      assert snap["value"] == "march"
+      assert snap["next"] == "Two-hand swing"
+      assert snap["next_value"] == "kb_swing"
+    end
+
+    test "a rest carries no value of its own, and still names the movement it is for" do
+      snap = Session.snapshot(valued(), @t0 + 100_000, 140)
+
+      assert snap["phase"] == "rest"
+      assert snap["value"] == nil
+      assert snap["movement"] == "rest"
+      assert snap["next"] == "Push-up"
+      assert snap["next_value"] == "push_up"
+    end
+
+    test "the snapshot carries the whole clock, so a page joining late sees the session" do
+      # A page that joined at minute four could otherwise draw only the two blocks in
+      # `movement` and `next`, which is a briefing that leaves the rest a surprise.
+      snap = Session.snapshot(valued(), @t0 + 70_000, 140)
+
+      assert snap["steps"] == @valued
+    end
+  end
+
   # ----------------------------------------------------------------------------
   # a phased plan: what each phase asks, and a rest that is held rather than grown
   # ----------------------------------------------------------------------------
@@ -591,6 +645,35 @@ defmodule BotArmyFitness.SessionTest do
       assert snap["phase"] == "rest"
       assert snap["next"] == "easy walk"
       assert snap["next_kind"] == "cooldown"
+    end
+
+    test "a block the cool-down will cut never plays, so it is not what comes next" do
+      # The residual eir measured in 0.21.8 (30 of 300 random sessions): at 275 the page was
+      # in a rest with 25 seconds left, said "next: swing", and the cool-down started at 300
+      # on the wall clock. The block after that rest begins exactly where the cool-down does,
+      # so it is not a block that plays at all.
+      snap = Session.snapshot(phased(), @t0 + 275_000, 140)
+
+      assert snap["phase"] == "rest"
+      assert snap["left_s"] == 25
+      assert snap["next"] == "easy walk"
+      assert snap["next_kind"] == "cooldown"
+    end
+
+    test "a held rest early on still names the movement the hold is making room for" do
+      # The other half of the same fact: while the plan has time left, a held rest is waiting
+      # for the heart and the movement really is next. The cool-down is only next when the
+      # clock has already reached it.
+      s = run(phased(), 130, 155)
+
+      assert s.hold_ms > 0
+      snap = Session.snapshot(s, @t0 + 130_000, 155)
+
+      assert snap["phase"] == "rest"
+      assert snap["left_s"] == 0
+      assert snap["held_s"] > 0
+      assert snap["next"] == "squat"
+      assert snap["next_kind"] == "work"
     end
 
     test "the last block of the plan names nothing, because nothing comes" do

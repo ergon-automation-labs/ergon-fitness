@@ -148,7 +148,9 @@ defmodule BotArmyFitness.CoachTest do
                "dip_hold_top"
              ]
 
-      assert length(Coach.movements()) == 54
+      # 0.22.0 put the two chair movements in the press and legs slots, so the method grew
+      # from 54 to 58 without the menu growing by more than those two.
+      assert length(Coach.movements()) == 58
     end
   end
 

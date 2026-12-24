@@ -31,9 +31,12 @@ Schemas are defined in `bot_army_schemas_fitness` and deployed to `/etc/bot_army
 
 Her gym is a real one, and the bot is the only place it is written down:
 `BotArmyFitness.ExerciseCatalog` holds the equipment (`maxpro`, `dumbbells`,
-`kettlebell`, `dip_bars`, `pull_up_bar`), what a number means on each piece
-(`kg`, the device's own `level`, or `bodyweight`), and the movements it makes
-possible. `fitness.workout.options` publishes all of it, so a surface draws the
+`kettlebell`, `mace`, `dip_bars`, `pull_up_bar`, `chair`, `floor`), what a number
+means on each piece (`kg`, the device's own `level`, or `bodyweight`), and the
+movements it makes possible. A movement has one **home** piece, which owns the
+load, and may carry `"also"` pieces that widen the room it can be done in -- a
+Bulgarian split squat is a dumbbell movement a chair can also serve.
+`fitness.workout.options` publishes all of it, so a surface draws the
 gym without keeping a copy — and when a setting changes, it changes in one file.
 
 A movement is **not** a workout. `fitness.workout.log` asks how long and how
