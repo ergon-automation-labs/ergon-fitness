@@ -160,6 +160,23 @@ defmodule BotArmyFitness.NATS.Consumer do
         "One session's heart rate as a curve: an average per bucket, with the strap's dropouts left as breaks"
     },
     %{
+      subject: "fitness.heart.keep",
+      type: :request_reply,
+      description:
+        "Whether her heart rate is kept all day, and the switch: a pause survives a restart, and a live session still scores"
+    },
+    %{
+      subject: "fitness.heart.day",
+      type: :request_reply,
+      description:
+        "One day of the all-day heart rate: minute averages, coverage, a resting estimate, and RMSSD where the strap gave RR"
+    },
+    %{
+      subject: "fitness.heart.forget",
+      type: :request_reply,
+      description: "Delete an all-day window, both ends required, and answer how many rows went"
+    },
+    %{
       subject: "fitness.lens.greeting",
       type: :request_reply,
       description:
@@ -287,6 +304,12 @@ defmodule BotArmyFitness.NATS.Consumer do
     # session on this node wants it. Fire-and-forget, because a strap's reading is worth
     # no reply and a slow reader must not hold up a beat.
     body = decode_plain(msg.body)
+
+    # Two readers, one beat, in this order. The day store is what keeps a Tuesday
+    # afternoon; `beat_all/1` is what scores a workout. A beat that arrives during a
+    # session therefore lands in both, and a beat that arrives on a couch lands in the
+    # first only -- which is the whole point of the all-day keep.
+    keep_day(body)
 
     case body do
       %{"bpm" => bpm} -> BotArmyFitness.SessionServer.beat_all(bpm)
@@ -617,6 +640,24 @@ defmodule BotArmyFitness.NATS.Consumer do
         publish_reply(
           nats_msg.reply_to,
           BotArmyFitness.Handlers.HrGraphHandler.handle_graph(message)
+        )
+
+      "fitness.heart.keep" ->
+        publish_reply(
+          nats_msg.reply_to,
+          BotArmyFitness.Handlers.HeartHandler.handle_keep(message)
+        )
+
+      "fitness.heart.day" ->
+        publish_reply(
+          nats_msg.reply_to,
+          BotArmyFitness.Handlers.HeartHandler.handle_day(message)
+        )
+
+      "fitness.heart.forget" ->
+        publish_reply(
+          nats_msg.reply_to,
+          BotArmyFitness.Handlers.HeartHandler.handle_forget(message)
         )
 
       "fitness.workout.plan.generate" ->
@@ -957,4 +998,32 @@ defmodule BotArmyFitness.NATS.Consumer do
   end
 
   defp days_until_target(_), do: nil
+  # A couch beat is not a workout beat, but it is still a measurement, and an hour not kept
+  # is gone. Nothing here can refuse anything: a strap's reading is worth no reply, and a
+  # series cluster that is down costs a row rather than a log line per second.
+  defp keep_day(body) do
+    tenant_id = BotArmyLibraryCore.Tenant.default_tenant_id()
+
+    with {:ok, sample} <- BotArmyFitness.HeartDay.sample(body),
+         {:ok, true} <- BotArmyFitness.HeartKeep.on?(tenant_id),
+         :ok <- BotArmyFitness.HeartDay.Series.keep(tenant_id, sample) do
+      :ok
+    else
+      {:error, :not_a_pulse} ->
+        :ok
+
+      {:error, :no_contact} ->
+        :ok
+
+      {:error, :not_running} ->
+        :ok
+
+      {:ok, false} ->
+        :ok
+
+      other ->
+        Logger.debug("ops.g2.heart: kept nothing (#{inspect(other)})")
+        :ok
+    end
+  end
 end

@@ -1,0 +1,212 @@
+defmodule BotArmyFitness.HeartDay.Series do
+  @moduledoc """
+  `BotArmyFitness.HeartDay` on the time-series cluster.
+
+  The all-day stream is one row per strap notification on `hr_samples`, keyed by
+  `(tenant_id, at)`. Every write is an `insert_all` with `on_conflict: :nothing`, which is
+  what makes two nodes hearing the same beat produce one row and a replayed beat a no-op.
+
+  Nothing here updates or averages on the way in: the minute averages, the resting estimate
+  and the RMSSD are computed when a day is asked for, from the rows as they were measured.
+  A summary written at beat time would be a second copy of the data, and the first one to
+  be wrong when someone asks a different question of it.
+
+  Every function answers `{:error, :not_running}` when `SeriesRepo` is not up -- the state
+  of a test run and of a host with no route to the series cluster. A day that cannot be
+  kept is not a reason to refuse a beat, and a day that cannot be read is not a day with
+  nothing in it.
+  """
+
+  require Logger
+
+  alias BotArmyFitness.HeartDay
+  alias BotArmyFitness.SeriesRepo
+
+  @table "hr_samples"
+
+  @doc """
+  Keep one all-day beat. Idempotent on `(tenant_id, at)`.
+
+  `tenant_id` travels as 16 bytes on the wire (see `uuid!/1`): Postgrex refuses a
+  36-character uuid string, at `:debug`, which is how two sessions were once scored with
+  zero beats kept.
+  """
+  @spec keep(String.t(), map()) :: :ok | {:error, term()}
+  def keep(tenant_id, %{at: _, bpm: _} = sample) do
+    if running?() do
+      SeriesRepo.insert_all(@table, [row(tenant_id, sample)], on_conflict: :nothing)
+      :ok
+    else
+      {:error, :not_running}
+    end
+  rescue
+    e ->
+      Logger.debug("heart day: keep refused -- #{Exception.message(e)}")
+      {:error, {:series_error, Exception.message(e)}}
+  end
+
+  def keep(_tenant_id, _sample), do: {:error, :bad_sample}
+
+  # One row, built in one place: the store edge is where a uuid is checked and where the
+  # optional columns keep their absence (`nil`) instead of being filled with a zero.
+  defp row(tenant_id, sample) do
+    %{
+      tenant_id: uuid!(tenant_id),
+      at: sample.at,
+      bpm: sample.bpm,
+      rr_ms: sample[:rr_ms],
+      contact: sample[:contact],
+      source: sample[:source]
+    }
+  end
+
+  @doc """
+  One day, as `HeartDay.summary/3` builds it.
+
+  `date` is a household day, and the window is that day in the household's own timezone
+  (`BotArmyFitness.HouseholdDay`): a day that starts at midnight UTC would cut her evening
+  in half.
+  """
+  @spec day(String.t(), Date.t()) :: {:ok, map()} | {:error, term()}
+  def day(tenant_id, %Date{} = date) do
+    {from, to} = window(date)
+
+    with {:ok, minutes} <- minutes(tenant_id, from, to),
+         {:ok, extra} <- rmssd(tenant_id, from, to) do
+      {:ok, HeartDay.summary(date, minutes, extra)}
+    end
+  end
+
+  @doc """
+  Forget every beat between two instants, inclusive of the first and exclusive of the last.
+
+  Answers how many rows went, which is the only evidence a person can be given that the
+  door did what it said. A deletion is not reversible and this module has no other copy.
+  """
+  @spec forget(String.t(), DateTime.t(), DateTime.t()) ::
+          {:ok, non_neg_integer()} | {:error, term()}
+  def forget(tenant_id, %DateTime{} = from, %DateTime{} = to) do
+    query(
+      "DELETE FROM #{@table} WHERE tenant_id = $1::uuid AND at >= $2 AND at < $3",
+      [tenant_id, from, to],
+      fn %{num_rows: n} -> {:ok, n} end
+    )
+  end
+
+  @doc "How many rows a day holds, without building its summary."
+  @spec rows(String.t(), Date.t()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def rows(tenant_id, %Date{} = date) do
+    {from, to} = window(date)
+
+    query(
+      "SELECT count(*)::int8 FROM #{@table} WHERE tenant_id = $1::uuid AND at >= $2 AND at < $3",
+      [tenant_id, from, to],
+      fn %{rows: [[n]]} -> {:ok, n} end
+    )
+  end
+
+  # One row per minute that has anything in it. A minute with no beats is **absent** from
+  # this list rather than a zero, so the day keeps the shape of when the strap was worn.
+  defp minutes(tenant_id, from, to) do
+    query(
+      """
+      SELECT time_bucket(interval '1 minute', at) AS minute,
+             avg(bpm)::float8, count(*)::int
+      FROM #{@table}
+      WHERE tenant_id = $1::uuid AND at >= $2 AND at < $3
+      GROUP BY minute
+      ORDER BY minute ASC
+      """,
+      [tenant_id, from, to],
+      fn %{rows: rows} ->
+        {:ok,
+         Enum.map(rows, fn [at, bpm, beats] ->
+           %{"at" => iso8601(at), "bpm" => round(bpm * 10) / 10, "beats" => beats}
+         end)}
+      end
+    )
+  end
+
+  # RMSSD over the RR intervals of the day, in the order they were measured. Flattened in
+  # Postgres so the day does not travel to Elixir to be differenced, and bounded there so a
+  # strap artefact cannot become a rhythm: 250-2500 ms are human intervals, and a step over
+  # 150 ms between adjacent intervals is a dropped or invented beat rather than a change of
+  # pace. `HeartDay.rmssd/1` applies the same two rules to a list, so a test can read the
+  # arithmetic without a cluster.
+  defp rmssd(tenant_id, from, to) do
+    query(
+      """
+      WITH intervals AS (
+        SELECT r, lag(r) OVER (ORDER BY at, i) AS previous
+        FROM (
+          SELECT at, i, unnest(rr_ms)::float8 AS r
+          FROM (
+            SELECT at, generate_subscripts(rr_ms, 1) AS i, rr_ms
+            FROM #{@table}
+            WHERE tenant_id = $1::uuid AND at >= $2 AND at < $3 AND rr_ms IS NOT NULL
+          ) with_index
+        ) flat
+      ), steps AS (
+        SELECT r - previous AS step
+        FROM intervals
+        WHERE previous IS NOT NULL
+          AND r BETWEEN 250 AND 2500
+          AND previous BETWEEN 250 AND 2500
+          AND abs(r - previous) <= 150
+      )
+      SELECT count(*)::int, avg(step * step)::float8 FROM steps
+      """,
+      [tenant_id, from, to],
+      fn
+        %{rows: [[0, _]]} ->
+          {:ok, %{"rmssd_ms" => nil, "rmssd_beats" => nil}}
+
+        %{rows: [[n, mean]]} ->
+          {:ok, %{"rmssd_ms" => round(:math.sqrt(mean)), "rmssd_beats" => n}}
+      end
+    )
+  end
+
+  # The household's day as a UTC window: midnight local, to the next midnight local. The
+  # local offset is asked per bound rather than assumed, so a host in the household's zone
+  # and a host in another zone each produce the window their own clock lives in.
+  defp window(%Date{} = date) do
+    offset = BotArmyFitness.HouseholdDay.offset_hours() * 3_600
+
+    from = date |> local_midnight() |> DateTime.add(-offset, :second)
+    to = date |> Date.add(1) |> local_midnight() |> DateTime.add(-offset, :second)
+    {from, to}
+  end
+
+  defp local_midnight(date) do
+    date |> NaiveDateTime.new!(~T[00:00:00]) |> DateTime.from_naive!("Etc/UTC")
+  end
+
+  # A `timestamptz` decodes as a UTC `DateTime`; the naive clause keeps an instant an
+  # instant if the driver is configured for wall-clock time.
+  defp iso8601(%DateTime{} = at), do: at |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+
+  defp iso8601(%NaiveDateTime{} = at),
+    do:
+      at |> DateTime.from_naive!("Etc/UTC") |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+
+  defp uuid!(nil), do: nil
+  defp uuid!(value) when is_binary(value), do: Ecto.UUID.dump!(value)
+
+  defp param!(value) when is_binary(value), do: uuid!(value)
+  defp param!(value), do: value
+
+  defp running?, do: Process.whereis(SeriesRepo) != nil
+
+  defp query(sql, params, shape) do
+    if running?() do
+      SeriesRepo.query!(sql, Enum.map(params, &param!/1)) |> shape.()
+    else
+      {:error, :not_running}
+    end
+  rescue
+    e ->
+      Logger.debug("heart day: #{inspect(e.__struct__)} -- #{Exception.message(e)}")
+      {:error, {:series_error, Exception.message(e)}}
+  end
+end
