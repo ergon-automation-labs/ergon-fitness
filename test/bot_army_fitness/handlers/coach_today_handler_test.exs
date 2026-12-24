@@ -30,8 +30,13 @@ defmodule BotArmyFitness.Handlers.CoachTodayHandlerTest do
 
     # The room's state is its own store. Every test here starts on a floor day — the
     # catalog's default — and the tests that care about the wall override this stub.
+    # Both arities: the door now always names its room, and `home` is the room it names
+    # when the caller did not.
     stub(BotArmyFitness.GearSetupStoreMock, :get, fn _tenant -> {:ok, "floor"} end)
+    stub(BotArmyFitness.GearSetupStoreMock, :get, fn _tenant, _place -> {:ok, "floor"} end)
     stub(BotArmyFitness.GearSetupStoreMock, :equipment, fn _tenant -> {:ok, nil} end)
+
+    stub(BotArmyFitness.GearSetupStoreMock, :equipment, fn _tenant, _place -> {:ok, nil} end)
 
     :ok
   end
@@ -43,6 +48,7 @@ defmodule BotArmyFitness.Handlers.CoachTodayHandlerTest do
       # did last, so on a wall day they lead; on a floor day the floor-safe ones do. This is
       # the difference the plan exists to show, and it is decided by the store's answer.
       stub(BotArmyFitness.GearSetupStoreMock, :get, fn @tenant -> {:ok, "wall"} end)
+      stub(BotArmyFitness.GearSetupStoreMock, :get, fn @tenant, _place -> {:ok, "wall"} end)
 
       stub(BotArmyFitness.WorkoutSetStoreMock, :newest_per_exercise, fn _tenant, _ex ->
         {:ok,
@@ -95,6 +101,10 @@ defmodule BotArmyFitness.Handlers.CoachTodayHandlerTest do
         raise "could not lookup Ecto repo"
       end)
 
+      stub(BotArmyFitness.GearSetupStoreMock, :get, fn _tenant, _place ->
+        raise "could not lookup Ecto repo"
+      end)
+
       reply = decode(CoachTodayHandler.handle_today(request()))
 
       assert reply["ok"] == false
@@ -105,7 +115,41 @@ defmodule BotArmyFitness.Handlers.CoachTodayHandlerTest do
     test "a gear read that answers a word the room cannot be is a refusal too" do
       stub(BotArmyFitness.GearSetupStoreMock, :get, fn _tenant -> {:ok, "basement"} end)
 
+      stub(BotArmyFitness.GearSetupStoreMock, :get, fn _tenant, _place ->
+        {:ok, "basement"}
+      end)
+
       assert decode(CoachTodayHandler.handle_today(request()))["code"] == "read_failed"
+    end
+  end
+
+  describe "the place a caller names" do
+    test "the answer names the room the movements were filtered for" do
+      stub(BotArmyFitness.GearSetupStoreMock, :get, fn _tenant, "louiza" -> {:ok, "floor"} end)
+
+      stub(BotArmyFitness.GearSetupStoreMock, :equipment, fn _tenant, "louiza" ->
+        {:ok, ["kettlebell", "floor"]}
+      end)
+
+      reply = decode(CoachTodayHandler.handle_today(request(%{"place" => "louiza"})))
+
+      assert reply["ok"] == true
+      assert reply["data"]["session"]["place"] == "louiza"
+      assert reply["data"]["session"]["available"] == ["kettlebell", "floor"]
+    end
+
+    test "no place asked for is the room the gear store has always answered for" do
+      reply = decode(CoachTodayHandler.handle_today(request()))
+
+      assert reply["data"]["session"]["place"] == "home"
+    end
+
+    test "a room this bot does not know is refused, not defaulted to home" do
+      reply = decode(CoachTodayHandler.handle_today(request(%{"place" => "gym"})))
+
+      assert reply["ok"] == false
+      assert reply["code"] == "validation_error"
+      assert reply["error"] =~ "home, louiza"
     end
   end
 
@@ -297,12 +341,12 @@ defmodule BotArmyFitness.Handlers.CoachTodayHandlerTest do
     on_exit(fn -> Application.delete_env(:bot_army_fitness, :household_today) end)
   end
 
-  defp request do
+  defp request(payload \\ %{}) do
     %{
       "event" => "fitness.coach.today",
       "tenant_id" => @tenant,
       "user_id" => "00000000-0000-0000-0000-000000000002",
-      "payload" => %{}
+      "payload" => payload
     }
   end
 

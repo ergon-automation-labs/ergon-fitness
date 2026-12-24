@@ -12,6 +12,23 @@ defmodule BotArmyFitness.Handlers.SessionHandlerTest do
   setup :set_mox_global
   setup :verify_on_exit!
 
+  # START now proposes the plan as well as the numbers, and the plan is the coach's session
+  # for the room: one day count, one history read, one room. A test that starts a session
+  # therefore says what the coach would have read, even when it is nothing.
+  setup do
+    stub(BotArmyFitness.WorkoutStoreMock, :list, fn _tenant -> {:ok, []} end)
+    stub(BotArmyFitness.WorkoutSetStoreMock, :distinct_days, fn _tenant -> {:ok, []} end)
+
+    stub(BotArmyFitness.WorkoutSetStoreMock, :newest_per_exercise, fn _tenant, _movements ->
+      {:ok, %{}}
+    end)
+
+    stub(BotArmyFitness.GearSetupStoreMock, :get, fn _tenant, _place -> {:ok, "floor"} end)
+    stub(BotArmyFitness.GearSetupStoreMock, :equipment, fn _tenant, _place -> {:ok, nil} end)
+    stub(BotArmyFitness.HrStoreMock, :latest_session, fn -> {:ok, nil} end)
+    :ok
+  end
+
   defp decode(reply) when is_binary(reply), do: Jason.decode!(reply)
 
   describe "fitness.session.start" do
@@ -34,7 +51,8 @@ defmodule BotArmyFitness.Handlers.SessionHandlerTest do
     test "a body with no window starts on a proposed one, and says where it came from" do
       # The TRAIN card carries the minutes and nothing else. A door that refused it made
       # the one action on the screen a dead key.
-      assert %{"ok" => true, "data" => data} = decode(SessionHandler.handle_start(%{"minutes" => 10}))
+      assert %{"ok" => true, "data" => data} =
+               decode(SessionHandler.handle_start(%{"minutes" => 10}))
 
       assert data["zone"]["hi"] > data["zone"]["lo"]
       assert data["zone_source"] in ["last_plan", "observed", "default"]
@@ -42,6 +60,67 @@ defmodule BotArmyFitness.Handlers.SessionHandlerTest do
       assert data["minutes_source"] == "given"
       assert Map.has_key?(data, "last")
       assert Map.has_key?(data, "observed")
+    end
+
+    test "answers with the clock it will tick: a warm-up, a cycle and a cool-down" do
+      reply = decode(SessionHandler.handle_start(%{"minutes" => 20}))
+      steps = reply["data"]["steps"]
+
+      # The three phases, in the one order that is not a preference: the ends are once
+      # each and the middle repeats, so the list has to begin with the warm-up and end with
+      # the cool-down for `Session` to read it as a cycle at all.
+      assert [%{"kind" => "warmup"} | _] = steps
+      assert List.last(steps)["kind"] == "cooldown"
+      assert Enum.any?(steps, &(&1["kind"] == "work"))
+      assert Enum.any?(steps, &(&1["kind"] == "rest"))
+
+      # Every block carries the seconds it is worth, and a zone: the page draws the window
+      # it is given rather than computing one.
+      assert Enum.all?(steps, &(is_integer(&1["seconds"]) and &1["seconds"] > 0))
+      # The ends carry their own window -- a ramp is not a heart rate a person can be told
+      # to hit -- while the work and rest blocks belong to the session's window.
+      ends = Enum.filter(steps, &(&1["kind"] in ["warmup", "cooldown"]))
+      assert Enum.all?(ends, &is_map(&1["zone"]))
+      assert reply["data"]["steps_source"] == "default"
+      assert reply["data"]["place"] == "home"
+      assert reply["data"]["title"]
+    end
+
+    test "a routine the caller wrote is passed through, not replaced by a made-up plan" do
+      steps = [
+        %{"name" => "swing", "seconds" => 40},
+        %{"name" => "rest", "seconds" => 20, "kind" => "rest"},
+        %{"name" => "press", "seconds" => 40}
+      ]
+
+      reply =
+        decode(
+          SessionHandler.handle_start(%{
+            "minutes" => 5,
+            "zone" => %{"lo" => 120, "hi" => 140},
+            "steps" => steps
+          })
+        )
+
+      assert reply["data"]["steps_source"] == "given"
+      assert Enum.map(reply["data"]["steps"], & &1["name"]) == ["swing", "rest", "press"]
+    end
+
+    test "two movements named is an EMOM, and no routine is built over it" do
+      reply =
+        decode(
+          SessionHandler.handle_start(%{"minutes" => 5, "a" => "TGU 5/side", "b" => "Plyo 10"})
+        )
+
+      assert reply["data"]["steps"] == nil
+      refute Map.has_key?(reply["data"], "steps_source")
+    end
+
+    test "a place this bot does not know is refused before a session exists" do
+      reply = decode(SessionHandler.handle_start(%{"minutes" => 10, "place" => "gym"}))
+
+      assert reply["ok"] == false
+      assert reply["error"] =~ "home, louiza"
     end
 
     test "a body with nothing at all still starts, and none of it is claimed as yours" do

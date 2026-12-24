@@ -80,6 +80,7 @@ defmodule BotArmyFitness.Handlers.CoachTodayHandler do
   answers with, so the consumer's clause is one line.
   """
   def handle_today(message) do
+    body = message["payload"] || message
     %{tenant_id: tenant_id} = Tenant.extract_context(message)
 
     # The day is read once, here, and every part of the answer is built from that one value:
@@ -87,20 +88,9 @@ defmodule BotArmyFitness.Handlers.CoachTodayHandler do
     # day and the session of another.
     date = HouseholdDay.today()
 
-    with {:ok, days} when is_integer(days) and days >= 0 <- days_trained(),
-         session when is_map(session) <- Coach.owed_on(date),
-         {:ok, history} <- history(tenant_id, session),
-         {:ok, position} <- gear_position(tenant_id),
-         {:ok, checked} <- equipment(tenant_id) do
-      gear = Gear.state(history, position)
-      available = checked || ExerciseCatalog.equipment_values()
-
-      planned =
-        session
-        |> Coach.plan(history, gear)
-        |> Map.put("targets", Coach.targets(session, history, gear, available, date))
-        |> Map.put("available", available)
-
+    with {:ok, place} <- place(body),
+         {:ok, days} when is_integer(days) and days >= 0 <- days_trained(),
+         {:ok, planned} <- session(tenant_id, date, place) do
       Reply.ok(%{
         "rotation" => %{
           "length" => Coach.session_count(),
@@ -116,6 +106,12 @@ defmodule BotArmyFitness.Handlers.CoachTodayHandler do
       # this number, but the card still says it, and a bot that answered a session with
       # "trained an unknown number of days" beside it would be answering half a fact as a
       # whole one.
+      {:error, :bad_place} ->
+        Reply.error(
+          "a place is one of: #{Enum.join(Gear.places(), ", ")}",
+          :validation_error
+        )
+
       {:ok, not_a_count} ->
         Logger.warning(
           "The coach read a day count that is not a whole number of days: #{inspect(not_a_count)}"
@@ -126,6 +122,53 @@ defmodule BotArmyFitness.Handlers.CoachTodayHandler do
       other ->
         Logger.warning("The coach could not read the training log: #{inspect(other)}")
         Reply.error("the training log could not be read", :read_failed)
+    end
+  end
+
+  @doc """
+  The session this room can do today, with her own numbers in it.
+
+  Public because `fitness.session.start` builds the same session's *clock* when a caller
+  asks to start without naming movements: one gathering of the day count, the history and
+  the room, so the plan a card shows and the plan a session ticks cannot be two different
+  sessions. `place` is the room; `nil` means the door did not name one.
+
+  Returns `{:error, :bad_place}` for a room that does not exist, and `{:error, reason}` for
+  a read that failed -- a session for a room this bot cannot see is a guess.
+  """
+  def session(tenant_id, %Date{} = date, place) do
+    with session when is_map(session) <- Coach.owed_on(date),
+         {:ok, history} <- history(tenant_id, session),
+         {:ok, position} <- gear_position(tenant_id, place),
+         {:ok, checked} <- equipment(tenant_id, place) do
+      gear = Gear.state(history, position)
+      available = checked || ExerciseCatalog.equipment_values()
+
+      {:ok,
+       session
+       |> Coach.plan(history, gear)
+       |> Map.put("targets", Coach.targets(session, history, gear, available, date))
+       |> Map.put("available", available)
+       |> Map.put("place", place)}
+    else
+      {:error, _} = error -> error
+      other -> {:error, other}
+    end
+  end
+
+  # A door that cannot name a place may still ask: `nil` is the room the gear store has
+  # always answered for, and it is `home`. A place this bot does not know is refused rather
+  # than defaulted -- a session for the wrong room is a room's worth of wrong movements.
+  defp place(body) do
+    case body["place"] do
+      nil ->
+        {:ok, "home"}
+
+      place when is_binary(place) ->
+        if Gear.place?(place), do: {:ok, place}, else: {:error, :bad_place}
+
+      _ ->
+        {:error, :bad_place}
     end
   end
 
@@ -159,8 +202,8 @@ defmodule BotArmyFitness.Handlers.CoachTodayHandler do
 
   # The room's state comes from its own store, and a read that fails is a refusal: the
   # session a caller would draw from a guessed position is a session for another room.
-  defp gear_position(tenant_id) do
-    case gear_store().get(tenant_id) do
+  defp gear_position(tenant_id, place) do
+    case gear_store().get(tenant_id, place) do
       {:ok, position} when position in ~w(floor wall) -> {:ok, position}
       other -> {:error, {:unexpected_gear_reply, other}}
     end
@@ -170,8 +213,8 @@ defmodule BotArmyFitness.Handlers.CoachTodayHandler do
 
   # What is checked off as around right now. `nil` (never checked anything) is the whole
   # gym, and it is answered as `nil` rather than guessed here; a failed read is `:read_failed`.
-  defp equipment(tenant_id) do
-    case equipment_store().equipment(tenant_id) do
+  defp equipment(tenant_id, place) do
+    case equipment_store().equipment(tenant_id, place) do
       {:ok, nil} -> {:ok, nil}
       {:ok, list} when is_list(list) -> {:ok, list}
       other -> {:error, {:unexpected_equipment_reply, other}}

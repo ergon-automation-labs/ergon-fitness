@@ -50,6 +50,9 @@ defmodule BotArmyFitness.TimedPlan do
   @tight_rest_seconds 30
   # The warm-up's own floor: the bottom of the ramp, never below a resting heart.
   @warmup_floor 60
+  # The shortest session that is still three phases: two ends at their own floor plus one
+  # work-and-rest cycle. Shorter than this and the "warm-up" is the session.
+  @min_minutes 8
 
   # The check-off list for a place -- or `nil` for a house that never checked anything off,
   # which is every piece in the gym. Stated as a type because the alternative is a caller
@@ -228,7 +231,7 @@ defmodule BotArmyFitness.TimedPlan do
 
   defp minutes(opts) do
     case Map.get(opts, "minutes") do
-      n when is_integer(n) and n >= 12 -> {:ok, n}
+      n when is_integer(n) and n >= @min_minutes -> {:ok, n}
       n when is_integer(n) -> {:error, {:too_short, n}}
       _ -> {:error, :no_minutes}
     end

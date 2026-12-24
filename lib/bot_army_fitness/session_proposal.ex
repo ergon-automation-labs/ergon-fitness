@@ -42,7 +42,7 @@ defmodule BotArmyFitness.SessionProposal do
   Returns `{:ok, params, provenance}`. `params` is the request the session model can run;
   `provenance` is what a surface needs to say out loud:
 
-      %{"minutes" => "last_plan", "zone" => "observed",
+      %{"minutes" => "last_plan", "zone" => "observed", "steps" => "default",
         "last" => %{"date" => "2026-12-22", "title" => "EMOM 1", "minutes" => 1,
                     "zone_s" => 60, "score" => 100},
         "observed" => %{"min" => 68, "max" => 77}}
@@ -85,12 +85,20 @@ defmodule BotArmyFitness.SessionProposal do
     # your body is for.
     {params, movements_from} = movements(params, last)
 
-    {:ok, params |> Map.put("minutes", minutes) |> Map.put("zone", zone),
+    # Asked last, because it is the one answer that reads the coach as well as the log, and
+    # a caller that named its own blocks never pays for it.
+    {params, steps_from} = steps(params, opts, minutes, zone)
+
+    {:ok,
+     params
+     |> Map.put("minutes", minutes)
+     |> Map.put("zone", zone),
      %{
        "minutes_source" => minutes_from,
        "zone_source" => zone_from,
        "movements_source" => movements_from
      }
+     |> maybe_report("steps_source", not is_nil(steps_from), steps_from)
      |> maybe_report("last", asked_last?, public_last(last))
      |> maybe_report("observed", asked_beats?, observed)}
   end
@@ -124,6 +132,68 @@ defmodule BotArmyFitness.SessionProposal do
       :error -> false
     end
   end
+
+  # ----------------------------------------------------------------------------
+  # the plan: the coach's session, written as a clock
+  # ----------------------------------------------------------------------------
+
+  # A routine the caller wrote is passed through untouched: validating it is the session
+  # model's refusal to make, and a proposal that quietly replaced it would start a session
+  # nobody asked for.
+  defp steps(params, opts, minutes, zone) do
+    cond do
+      is_list(params["steps"]) ->
+        {params, "given"}
+
+      # Two movements named is an EMOM, and an EMOM is the whole plan: alternating them is
+      # what the session does. Building a phased routine over the top would replace the
+      # workout the caller wrote with one this module made up.
+      given?(params, "a") or given?(params, "b") ->
+        {params, nil}
+
+      true ->
+        build_steps(params, opts, minutes, zone)
+    end
+  end
+
+  defp build_steps(params, opts, minutes, zone) do
+    place = params["place"]
+    tenant = Keyword.get(opts, :tenant_id)
+
+    with true <- is_binary(tenant) or :no_tenant,
+         {:ok, session} <- today(tenant, place, opts),
+         {:ok, plan} <-
+           BotArmyFitness.TimedPlan.build(session, %{
+             "minutes" => minutes,
+             "zone" => zone,
+             "place" => place,
+             "available" => session["available"]
+           }) do
+      {params
+       |> Map.put("steps", plan["steps"])
+       |> Map.put("place", plan["place"])
+       |> Map.put("title", plan["title"]), "default"}
+    else
+      # No plan is not a refusal: the session still has its two movements and its clock,
+      # which is every session that existed before the plan did. The reason is logged,
+      # because a plan that stopped being built is a fact about today.
+      other ->
+        Logger.info(
+          "Session proposal: no timed plan (#{inspect(other)}); starting the clock alone"
+        )
+
+        {params, nil}
+    end
+  end
+
+  defp today(tenant, place, opts) do
+    case Keyword.get(opts, :coach_session) do
+      %{} = session -> {:ok, session}
+      nil -> BotArmyFitness.Handlers.CoachTodayHandler.session(tenant, household_today(), place)
+    end
+  end
+
+  defp household_today, do: BotArmyFitness.HouseholdDay.today()
 
   # ----------------------------------------------------------------------------
   # where each number comes from

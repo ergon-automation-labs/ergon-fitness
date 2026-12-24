@@ -55,6 +55,8 @@ defmodule BotArmyFitness.Session do
   full.
   """
 
+  alias BotArmyFitness.Gear
+
   @above_ms 20_000
   @below_ms 30_000
   # Under the window *during work*, a push is owed sooner than the generic dwell: the
@@ -146,6 +148,7 @@ defmodule BotArmyFitness.Session do
     with {:ok, minutes} <- pos_int(field(params, :minutes)),
          {:ok, {lo, hi}} <- zone(field(params, :zone)),
          {:ok, steps} <- steps(field(params, :steps)),
+         {:ok, place} <- place(field(params, :place)),
          {:ok, started_at} <- start_ms(field(params, :started_at)) do
       {:ok,
        %__MODULE__{
@@ -157,7 +160,7 @@ defmodule BotArmyFitness.Session do
          steps: steps,
          a: field(params, :a),
          b: field(params, :b),
-         place: field(params, :place),
+         place: place,
          title: field(params, :title),
          tenant_id: field(params, :tenant_id),
          user_id: field(params, :user_id),
@@ -172,6 +175,18 @@ defmodule BotArmyFitness.Session do
   # the clock is the only thing this bot can hold a person to; a step whose length is
   # decided by counting reps would need a verb to advance it, which is a different
   # session (one the wearer drives), not this one.
+  # A session may be run anywhere, so a missing place is not an error -- but a place the bot
+  # cannot name is: the room decides which movements a plan may ask for, and a session in a
+  # room that does not exist would be a session for another house.
+  defp place(nil), do: {:ok, nil}
+
+  defp place(place) when is_binary(place),
+    do: if(Gear.place?(place), do: {:ok, place}, else: bad_place())
+
+  defp place(_), do: bad_place()
+
+  defp bad_place, do: {:error, "a place is one of: #{Enum.join(Gear.places(), ", ")}"}
+
   defp steps(nil), do: {:ok, nil}
   defp steps([]), do: {:ok, nil}
   defp steps([_ | _] = list), do: steps(Enum.with_index(list), [])

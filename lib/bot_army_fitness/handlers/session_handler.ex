@@ -45,7 +45,14 @@ defmodule BotArmyFitness.Handlers.SessionHandler do
               "session_id" => id,
               "minutes" => session.minutes,
               "zone" => %{"lo" => session.lo, "hi" => session.hi},
-              "started_at" => session.started_at
+              "started_at" => session.started_at,
+              # The clock the session will actually tick, not the one the caller asked for:
+              # a page that starts a routine it was never told the blocks of is drawing a
+              # plan of its own invention. `plan/1` is the same shape the session keeps, so
+              # the first `state` reading agrees with this one block for block.
+              "steps" => session.steps,
+              "place" => session.place,
+              "title" => session.title
             },
             provenance
           )
