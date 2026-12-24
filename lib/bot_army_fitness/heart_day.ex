@@ -70,7 +70,7 @@ defmodule BotArmyFitness.HeartDay do
 
   defp at(n) when is_number(n) and n > 0, do: {:ok, from_epoch(n)}
   defp at(text) when is_binary(text), do: at(parse_float(text))
-  defp at(_), do: {:ok, DateTime.utc_now() |> DateTime.truncate(:second)}
+  defp at(_), do: {:ok, DateTime.utc_now() |> DateTime.truncate(:millisecond)}
 
   # Absent contact is not "not on a body": a strap that does not report contact is a strap
   # whose beats all count. Only an explicit `false` stops a beat.
@@ -91,16 +91,24 @@ defmodule BotArmyFitness.HeartDay do
   defp source(name) when is_binary(name), do: String.slice(String.trim(name), 0, 32)
   defp source(_), do: nil
 
+  # The instant keeps its milliseconds. Truncating to the second made the row key
+  # `(tenant_id, at)` collide for two beats inside one second: the second one was dropped
+  # as a duplicate, and its RR intervals with it, so a slower-talking sender silently lost
+  # measurements and the day looked shorter than the strap was worn. Measured 2026-12-24:
+  # a beat every 1-2 s is the norm, but bursts of two inside one second do happen.
   defp from_epoch(seconds) when is_float(seconds) do
-    seconds |> round() |> DateTime.from_unix!() |> DateTime.truncate(:second)
+    seconds |> round_ms() |> DateTime.from_unix!(:millisecond)
   end
 
   defp from_epoch(seconds) when is_integer(seconds) do
     # A sender that counts in milliseconds is not a sender that counts seconds; the
     # magnitude is the only way to tell, and 10^11 seconds is the year 5138.
-    seconds = if seconds > 100_000_000_000, do: div(seconds, 1000), else: seconds
-    seconds |> DateTime.from_unix!() |> DateTime.truncate(:second)
+    seconds = if seconds > 100_000_000_000, do: seconds, else: seconds * 1000
+    DateTime.from_unix!(seconds, :millisecond)
   end
+
+  defp round_ms(seconds) when seconds >= 100_000_000_000, do: round(seconds)
+  defp round_ms(seconds), do: round(seconds * 1000)
 
   defp parse_float(text) do
     case Float.parse(String.trim(text)) do

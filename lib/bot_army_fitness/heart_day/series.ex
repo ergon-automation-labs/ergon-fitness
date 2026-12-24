@@ -129,27 +129,61 @@ defmodule BotArmyFitness.HeartDay.Series do
 
   # RMSSD over the RR intervals of the day, in the order they were measured. Flattened in
   # Postgres so the day does not travel to Elixir to be differenced, and bounded there so a
-  # strap artefact cannot become a rhythm: 250-2500 ms are human intervals, and a step over
-  # 150 ms between adjacent intervals is a dropped or invented beat rather than a change of
-  # pace. `HeartDay.rmssd/1` applies the same two rules to a list, so a test can read the
-  # arithmetic without a cluster.
+  # strap artefact cannot become a rhythm.
+  #
+  # Three bounds, and each one answers a measurement rather than a preference:
+  #
+  #   * 250-2500 ms are human intervals. This is also what makes the byte-pair RR rows that
+  #     the Nova wrote before 16:29Z on 2026-12-24 harmless: every element of those is a
+  #     scaled *byte* (0-255 becomes 0-249), so all of them fall under the floor and none
+  #     can enter the difference. They are kept, not deleted -- they are still the only
+  #     record of her beats in that window, and they are recoverable (low byte first,
+  #     `floor(b * 1000 / 1024)`).
+  #   * A step over 150 ms between adjacent intervals is a dropped or invented beat rather
+  #     than a change of pace.
+  #   * Two intervals are only adjacent if they were measured next to each other. Inside one
+  #     row that is given; across rows it is true only when the row's own intervals account
+  #     for the time that passed -- measured on the strap, a gap of 2.0 s with 1.9 s of
+  #     intervals means nothing was missed, while 15.0 s with 4.8 s means five beats went
+  #     unrecorded and the difference would be between two intervals that never met.
+  #
+  # The first attempt at this used `generate_subscripts` in a subquery and a bare `unnest`
+  # in the select list. Those two do not align: the subselect emitted one row per array
+  # element, and the `unnest` then expanded each of those rows by the whole array, so an
+  # n-element array became n^2 rows and `rmssd_beats` counted each interval several times
+  # (259 beats in ten minutes, when the strap had sent about 190). `unnest ... WITH
+  # ORDINALITY` in the FROM clause is the only shape that yields each element once.
+  #
+  # `HeartDay.rmssd/1` holds the same two value rules, so a test can read the arithmetic
+  # without a cluster; the adjacency rule is only here, because only the rows know when a
+  # beat is missing.
   defp rmssd(tenant_id, from, to) do
     query(
       """
-      WITH intervals AS (
-        SELECT r, lag(r) OVER (ORDER BY at, i) AS previous
-        FROM (
-          SELECT at, i, unnest(rr_ms)::float8 AS r
-          FROM (
-            SELECT at, generate_subscripts(rr_ms, 1) AS i, rr_ms
-            FROM #{@table}
-            WHERE tenant_id = $1::uuid AND at >= $2 AND at < $3 AND rr_ms IS NOT NULL
-          ) with_index
-        ) flat
+      WITH rows AS (
+        SELECT at,
+               rr_ms,
+               (SELECT sum(v) FROM unnest(rr_ms) AS v)::float8 / 1000.0 AS span_s
+        FROM #{@table}
+        WHERE tenant_id = $1::uuid AND at >= $2 AND at < $3 AND rr_ms IS NOT NULL
+      ), flat AS (
+        SELECT rows.at, rows.span_s, beat.ord, beat.r::float8 AS r
+        FROM rows
+        CROSS JOIN LATERAL unnest(rows.rr_ms) WITH ORDINALITY AS beat(r, ord)
+      ), intervals AS (
+        SELECT at,
+               span_s,
+               r,
+               lag(at) OVER w AS previous_at,
+               lag(r) OVER w AS previous
+        FROM flat
+        WINDOW w AS (ORDER BY at, ord)
       ), steps AS (
         SELECT r - previous AS step
         FROM intervals
         WHERE previous IS NOT NULL
+          AND (at = previous_at
+               OR abs(extract(epoch FROM at - previous_at) - span_s) <= 0.5)
           AND r BETWEEN 250 AND 2500
           AND previous BETWEEN 250 AND 2500
           AND abs(r - previous) <= 150

@@ -11,7 +11,10 @@ defmodule BotArmyFitness.HeartDayTest do
 
   alias BotArmyFitness.HeartDay
 
+  # The same instant with and without the milliseconds a kept row carries: `sample/1` keeps
+  # milliseconds, so a test that compares instants compares against the truncated one.
   @at ~U[2026-12-24 15:35:45Z]
+  @at_ms ~U[2026-12-24 15:35:45.000Z]
 
   describe "sample/1 -- what a beat is" do
     test "a couch beat becomes a sample stamped with the time it says" do
@@ -22,7 +25,7 @@ defmodule BotArmyFitness.HeartDayTest do
       }
 
       assert {:ok, sample} = HeartDay.sample(body)
-      assert sample.at == @at
+      assert DateTime.compare(sample.at, @at_ms) == :eq
       assert sample.bpm == 79.0
       assert sample.rr_ms == nil
       assert sample.contact == nil
@@ -63,10 +66,25 @@ defmodule BotArmyFitness.HeartDayTest do
                HeartDay.sample(%{"bpm" => "79", "at" => DateTime.to_unix(@at) * 1.0})
     end
 
+    test "a beat inside the same second keeps its milliseconds" do
+      # Measured 2026-12-24: two beats 400 ms apart both landed in the same second, and the
+      # row key `(tenant_id, at)` was truncating `at` to the second -- so the second beat was
+      # dropped as a duplicate and its RR intervals went with it. A sender that talks slower
+      # than 1 Hz silently lost measurements.
+      at = DateTime.to_unix(@at) * 1.0
+
+      assert {:ok, first} = HeartDay.sample(%{"bpm" => 79, "at" => at + 0.4})
+      assert {:ok, second} = HeartDay.sample(%{"bpm" => 80, "at" => at + 0.8})
+
+      assert DateTime.compare(first.at, second.at) == :lt
+      assert DateTime.diff(second.at, first.at, :millisecond) == 400
+      assert first.at.microsecond == {400_000, 3}
+    end
+
     test "epoch milliseconds are seconds, and a beat with no time is stamped now" do
       ms = DateTime.to_unix(@at) * 1000
       assert {:ok, %{at: at}} = HeartDay.sample(%{"bpm" => 79, "at" => ms})
-      assert at == @at
+      assert DateTime.compare(at, @at_ms) == :eq
 
       before = DateTime.utc_now() |> DateTime.truncate(:second)
       assert {:ok, %{at: now}} = HeartDay.sample(%{"bpm" => 79, "at" => nil})
