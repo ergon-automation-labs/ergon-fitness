@@ -31,7 +31,7 @@ defmodule BotArmyFitness.Handlers.HeartHandler do
   require Logger
 
   alias BotArmyFitness.HeartDay.Series
-  alias BotArmyFitness.{HeartBackfill, HeartKeep, HouseholdDay}
+  alias BotArmyFitness.{HeartBackfill, HeartKeep, HouseholdDay, RingDay}
   alias BotArmyLibraryCore.Tenant
   alias BotArmyLibraryRuntime.NATS.Reply
   alias BotArmyLibraryRuntime.NATS.Requirements
@@ -99,16 +99,16 @@ defmodule BotArmyFitness.Handlers.HeartHandler do
         with {:ok, from} <- instant(body["from"], "from"),
              {:ok, to} <- instant(body["to"], "to"),
              :ok <- ordered(from, to) do
-          case Series.forget(tenant(body), from, to) do
-            {:ok, rows} ->
-              Reply.ok(%{
-                "from" => DateTime.to_iso8601(from),
-                "to" => DateTime.to_iso8601(to),
-                "deleted" => rows
-              })
-
-            {:error, why} ->
-              unavailable(why)
+          with {:ok, rows} <- Series.forget(tenant(body), from, to),
+               {:ok, ring} <- RingDay.Series.forget(tenant(body), from, to) do
+            Reply.ok(%{
+              "from" => DateTime.to_iso8601(from),
+              "to" => DateTime.to_iso8601(to),
+              "deleted" => rows,
+              "ring" => ring
+            })
+          else
+            {:error, why} -> unavailable(why)
           end
         else
           {:error, :bad_instant, field} ->

@@ -183,6 +183,18 @@ defmodule BotArmyFitness.NATS.Consumer do
         "The beats a phone kept while it was out of range: same rows and same idempotency as the live beat, and an ok only after the rows are committed"
     },
     %{
+      subject: "fitness.ring.sync",
+      type: :request_reply,
+      description:
+        "What her ring said since the last sync: spot readings and hourly ranges, kept apart from the strap's beats, with an ok only after the rows are committed"
+    },
+    %{
+      subject: "fitness.ring.day",
+      type: :request_reply,
+      description:
+        "One day of the ring: each reading with the time it was measured, each hour's average and range, and the newest battery level"
+    },
+    %{
       subject: "fitness.lens.greeting",
       type: :request_reply,
       description:
@@ -670,6 +682,18 @@ defmodule BotArmyFitness.NATS.Consumer do
         publish_reply(
           nats_msg.reply_to,
           BotArmyFitness.Handlers.HeartHandler.handle_backfill(message)
+        )
+
+      "fitness.ring.sync" ->
+        publish_reply(
+          nats_msg.reply_to,
+          BotArmyFitness.Handlers.RingHandler.handle_sync(message)
+        )
+
+      "fitness.ring.day" ->
+        publish_reply(
+          nats_msg.reply_to,
+          BotArmyFitness.Handlers.RingHandler.handle_day(message)
         )
 
       "fitness.workout.plan.generate" ->

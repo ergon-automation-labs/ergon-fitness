@@ -236,10 +236,14 @@ defmodule BotArmyFitness.HeartDay.Series do
     )
   end
 
-  # The household's day as a UTC window: midnight local, to the next midnight local. The
-  # local offset is asked per bound rather than assumed, so a host in the household's zone
-  # and a host in another zone each produce the window their own clock lives in.
-  defp window(%Date{} = date) do
+  @doc """
+  The household's day as a UTC window: midnight local, to the next midnight local.
+
+  The local offset is asked per bound rather than assumed, so a host in the household's zone
+  and a host in another zone each produce the window their own clock lives in.
+  """
+  @spec window(Date.t()) :: {DateTime.t(), DateTime.t()}
+  def window(%Date{} = date) do
     offset = BotArmyFitness.HouseholdDay.offset_hours() * 3_600
 
     from = date |> local_midnight() |> DateTime.add(-offset, :second)
