@@ -24,6 +24,7 @@ defmodule BotArmyFitness.SessionServer do
   # notifies once a second, so a beat older than a handful of intervals means the strap is
   # off or out of range; answering with it would draw a heart rate nobody is producing.
   @beat_fresh_ms 10_000
+  @sleep_timeout_ms 20 * 60 * 1000
   @supervisor BotArmyFitness.SessionSupervisor
 
   # API
@@ -53,6 +54,12 @@ defmodule BotArmyFitness.SessionServer do
 
   @doc "Leave early. The clock is the usual door; this one is for a session you ended."
   def finish(id), do: call(id, :finish)
+
+  def mark(id, label), do: call(id, {:mark, label})
+
+  def pause(id), do: call(id, :pause)
+
+  def logout(id), do: call(id, :logout)
 
   # A session that clocked out is *gone*, and a client asking about it must get a word,
   # not an exit: an exit in a lens's tick loop is a page that stops painting.
@@ -99,6 +106,14 @@ defmodule BotArmyFitness.SessionServer do
     end)
   end
 
+  defp call(id, message) do
+    GenServer.call(via(id), message)
+  catch
+    :exit, _ -> {:error, :not_found}
+  end
+
+  def get_type(id), do: call(id, :type)
+
   defp via(id), do: {:via, Registry, {@registry, id}}
 
   # Server
@@ -113,11 +128,41 @@ defmodule BotArmyFitness.SessionServer do
       "Fitness session #{session.id} opened: #{session.minutes} min, zone #{session.lo}-#{session.hi}"
     )
 
-    {:ok, %{session: session, logged: nil, beat_error: nil, last_beat: nil}}
+    Process.send_after(self(), :check_sleep, @sleep_timeout_ms)
+
+    {:ok, %{session: session, logged: nil, beat_error: nil, last_beat: nil, markers: []}}
   end
 
   @impl true
   def handle_call(:id, _from, state), do: {:reply, state.session.id, state}
+
+  def handle_call(:type, _from, state), do: {:reply, state.session.type, state}
+
+  def handle_call(:pause, _from, state) do
+    new_val = !state.session.paused
+    new_session = %{state.session | paused: new_val}
+    {:reply, new_val, %{state | session: new_session}}
+  end
+
+  def handle_call(:logout, _from, state) do
+    {summary, state} = close(state)
+    {:reply, {:ok, summary}, state}
+  end
+
+  def handle_call(:cannabis, _from, state), do: {:reply, state.session.cannabis, state}
+
+  def handle_call({:toggle_cannabis, _from}, state) do
+    new_val = !state.session.cannabis
+    new_session = %{state.session | cannabis: new_val}
+    {:reply, new_val, %{state | session: new_session}}
+  end
+
+  def handle_call({:mark, label}, _from, state) do
+    now = Session.now_ms()
+    marker = %{label: label, at: now}
+    Logger.info("[SessionServer] Marker added to #{state.session.id}: #{label} at #{now}")
+    {:reply, {:ok, marker}, %{state | markers: [marker | state.markers]}}
+  end
 
   def handle_call({:state, bpm, now}, _from, state) do
     state = tick(state, bpm, now)
@@ -145,6 +190,10 @@ defmodule BotArmyFitness.SessionServer do
   @impl true
   def handle_cast({:beat, bpm, now}, state) do
     state = state |> keep(bpm, now) |> tick(bpm, now)
+
+    # Reset the sleep timer on every beat.
+    Process.send_after(self(), :check_sleep, @sleep_timeout_ms)
+
     {:noreply, %{state | last_beat: %{bpm: bpm, at: now}}}
   end
 
@@ -153,6 +202,27 @@ defmodule BotArmyFitness.SessionServer do
        do: bpm
 
   defp fresh_beat(_state, _now), do: nil
+
+  @impl true
+  def handle_info(:check_sleep, state) do
+    # Only auto-close hypnosis sessions; regular workouts end by the clock.
+    if state.session.type == "hypnosis" and state.last_beat != nil do
+      now = Session.now_ms()
+
+      if now - state.last_beat.at >= @sleep_timeout_ms do
+        Logger.info(
+          "[SessionServer] Hypnosis session #{state.session.id} timed out (auto-sleep close)"
+        )
+
+        {_summary, state} = close(state)
+        {:noreply, state}
+      else
+        {:noreply, state}
+      end
+    else
+      {:noreply, state}
+    end
+  end
 
   # A beat is kept; a poll is not. `fitness.session.state` also carries a bpm, and appending
   # from there would keep a beat for every look the lens took -- an extra row every few
@@ -196,6 +266,8 @@ defmodule BotArmyFitness.SessionServer do
 
   defp tick(%{logged: logged} = state, _bpm, _now) when logged != nil, do: state
 
+  defp tick(%{session: %{paused: true}} = state, _bpm, _now), do: state
+
   defp tick(state, bpm, now) do
     session = Session.beat(state.session, bpm, now)
 
@@ -220,24 +292,40 @@ defmodule BotArmyFitness.SessionServer do
       |> Session.summary(at)
       |> measured(session)
 
-    summary =
-      case log_workout(session, summary) do
-        {:ok, workout_id} ->
-          attach(session, workout_id)
+    # Log markers to the system logger so we can analyze the session later.
+    if state.markers != [] do
+      markers_log =
+        state.markers
+        |> Enum.reverse()
+        |> Enum.map(fn m -> "#{m.at}: #{m.label}" end)
+        |> Enum.join(", ")
 
-          log = history(session)
+      Logger.info("[SessionServer] Session #{session.id} markers: #{markers_log}")
+    end
 
-          summary
-          |> Map.put("workout_id", workout_id)
-          |> Map.merge(run(log))
-          |> Map.merge(compare(log, session, summary, workout_id))
+    # Hypnosis sessions are for telemetry, not for the workout log.
+    if session.type == "hypnosis" do
+      {summary, %{state | logged: summary, session: session}}
+    else
+      summary =
+        case log_workout(session, summary) do
+          {:ok, workout_id} ->
+            attach(session, workout_id)
 
-        {:error, message} ->
-          Logger.warning("Fitness session #{session.id} did not write its workout: #{message}")
-          Map.put(summary, "workout_id", nil)
-      end
+            log = history(session)
 
-    {summary, %{state | logged: summary, session: session}}
+            summary
+            |> Map.put("workout_id", workout_id)
+            |> Map.merge(run(log))
+            |> Map.merge(compare(log, session, summary, workout_id))
+
+          {:error, message} ->
+            Logger.warning("Fitness session #{session.id} did not write its workout: #{message}")
+            Map.put(summary, "workout_id", nil)
+        end
+
+      {summary, %{state | logged: summary, session: session}}
+    end
   end
 
   # The seconds at target, from the beats when there are any. The summary's own count comes

@@ -148,6 +148,31 @@ defmodule BotArmyFitness.NATS.Consumer do
       description: "Leave a session early; the clock is what normally ends one"
     },
     %{
+      subject: "fitness.session.mark",
+      type: :request_reply,
+      description: "Add a marker to a live session"
+    },
+    %{
+      subject: "fitness.hypnosis.toggle",
+      type: :request_reply,
+      description: "Toggle hypnosis telemetry session"
+    },
+    %{
+      subject: "fitness.hypnosis.pause",
+      type: :request_reply,
+      description: "Pause/Resume hypnosis telemetry steering"
+    },
+    %{
+      subject: "fitness.hypnosis.logout",
+      type: :request_reply,
+      description: "Log out of hypnosis session (Tier 2 de-escalation)"
+    },
+    %{
+      subject: "fitness.hypnosis.state",
+      type: :request_reply,
+      description: "Toggle a state (e.g. cannabis) for a hypnosis session"
+    },
+    %{
       subject: "fitness.hr.series",
       type: :request_reply,
       description:
@@ -646,6 +671,36 @@ defmodule BotArmyFitness.NATS.Consumer do
         publish_reply(
           nats_msg.reply_to,
           BotArmyFitness.Handlers.SessionHandler.handle_finish(message)
+        )
+
+      "fitness.session.mark" ->
+        publish_reply(
+          nats_msg.reply_to,
+          BotArmyFitness.Handlers.MarkerHandler.handle_mark(message)
+        )
+
+      "fitness.hypnosis.toggle" ->
+        publish_reply(
+          nats_msg.reply_to,
+          BotArmyFitness.Handlers.HypnosisHandler.handle_toggle(message)
+        )
+
+      "fitness.hypnosis.pause" ->
+        publish_reply(
+          nats_msg.reply_to,
+          BotArmyFitness.Handlers.HypnosisHandler.handle_pause(message)
+        )
+
+      "fitness.hypnosis.logout" ->
+        publish_reply(
+          nats_msg.reply_to,
+          BotArmyFitness.Handlers.HypnosisHandler.handle_logout(message)
+        )
+
+      "fitness.hypnosis.state" ->
+        publish_reply(
+          nats_msg.reply_to,
+          BotArmyFitness.Handlers.HypnosisHandler.handle_state(message)
         )
 
       "fitness.hr.series" ->

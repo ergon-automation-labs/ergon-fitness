@@ -111,6 +111,9 @@ defmodule BotArmyFitness.Session do
   @enforce_keys [:id, :lo, :hi, :minutes, :started_at]
   defstruct [
     :id,
+    :type,
+    :cannabis,
+    :paused,
     :lo,
     :hi,
     :minutes,
@@ -166,6 +169,7 @@ defmodule BotArmyFitness.Session do
       {:ok,
        %__MODULE__{
          id: field(params, :id) || new_id(),
+         type: field(params, :type) || "workout",
          lo: lo,
          hi: hi,
          minutes: minutes,
