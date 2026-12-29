@@ -1,120 +1,102 @@
 defmodule BotArmyFitness.Handlers.HypnosisHandler do
   @moduledoc """
   Handler for hypnosis sessions: telemetry-only heart rate tracking.
+
+  Leaving always answers ok. Log Out and Training-off close every open hypnosis session, and
+  with none open they say so rather than refuse: a way out must never look like a locked door.
   """
   require Logger
 
   alias BotArmyFitness.SessionServer
+  alias BotArmyLibraryRuntime.NATS.Reply
+
+  @not_open "no active hypnosis session"
 
   def handle_toggle(message) do
-    tenant_id = message["tenant_id"] || BotArmyLibraryCore.Tenant.default_tenant_id()
-    user_id = message["user_id"] || BotArmyLibraryCore.Tenant.default_user_id()
-    on = message["on"] == "true"
+    body = payload(message)
 
-    if on do
-      start_hypnosis(tenant_id, user_id)
+    if body["on"] in [true, "true"], do: start_hypnosis(body), else: leave()
+  end
+
+  def handle_logout(_message), do: leave()
+
+  def handle_pause(_message) do
+    with {:ok, id} <- open_session(),
+         paused when is_boolean(paused) <- SessionServer.pause(id) do
+      Reply.ok(%{"session_id" => id, "paused" => paused})
     else
-      stop_hypnosis(tenant_id)
-    end
-  end
-
-  def handle_pause(message) do
-    tenant_id = message["tenant_id"] || BotArmyLibraryCore.Tenant.default_tenant_id()
-
-    case find_hypnosis_session(tenant_id) do
-      {:ok, id} ->
-        res = SessionServer.pause(id)
-        %{"ok" => true, "paused" => res}
-
-      {:error, reason} ->
-        %{"ok" => false, "error" => reason}
-    end
-  end
-
-  def handle_logout(message) do
-    tenant_id = message["tenant_id"] || BotArmyLibraryCore.Tenant.default_tenant_id()
-
-    case find_hypnosis_session(tenant_id) do
-      {:ok, id} ->
-        case SessionServer.logout(id) do
-          {:ok, summary} -> %{"ok" => true, "summary" => summary}
-          {:error, reason} -> %{"ok" => false, "error" => reason}
-        end
-
-      {:error, reason} ->
-        %{"ok" => false, "error" => reason}
+      _ -> Reply.error(@not_open, :not_found)
     end
   end
 
   def handle_state(message) do
-    tenant_id = message["tenant_id"] || BotArmyLibraryCore.Tenant.default_tenant_id()
-    key = message["key"]
-    val = message["value"]
-
-    case {key, val} do
-      {"cannabis", _} ->
-        case find_hypnosis_session(tenant_id) do
-          {:ok, id} ->
-            res = BotArmyFitness.SessionServer.call(id, {:toggle_cannabis, nil})
-            %{"ok" => true, "value" => res}
-
-          {:error, reason} ->
-            %{"ok" => false, "error" => reason}
-        end
-
-      _ ->
-        %{"ok" => false, "error" => "unknown state key"}
+    case payload(message)["key"] do
+      "cannabis" -> toggle_cannabis()
+      _ -> Reply.error("unknown state key", :validation_error)
     end
   end
 
-  defp start_hypnosis(tenant_id, user_id) do
+  defp toggle_cannabis do
+    with {:ok, id} <- open_session(),
+         on when is_boolean(on) <- SessionServer.toggle_cannabis(id) do
+      Reply.ok(%{"session_id" => id, "key" => "cannabis", "value" => on})
+    else
+      _ -> Reply.error(@not_open, :not_found)
+    end
+  end
+
+  # One at a time: a second start would leave a session the first way out does not close.
+  defp start_hypnosis(body) do
+    case open_session() do
+      {:ok, id} -> Reply.ok(%{"session_id" => id, "status" => "ON"})
+      :none -> open_new(body)
+    end
+  end
+
+  defp open_new(body) do
     params = %{
       "type" => "hypnosis",
       # effectively infinite until toggled off
       "minutes" => 9999,
       # wide window for general telemetry
       "zone" => %{"lo" => 60, "hi" => 100},
-      "started_at" => SessionServer.now_ms(),
-      "tenant_id" => tenant_id,
-      "user_id" => user_id,
+      "tenant_id" => body["tenant_id"] || BotArmyLibraryCore.Tenant.default_tenant_id(),
+      "user_id" => body["user_id"] || BotArmyLibraryCore.Tenant.default_user_id(),
       "title" => "Hypnosis Training"
     }
 
     case SessionServer.start_session(params) do
       {:ok, id, _session} ->
         Logger.info("[Hypnosis] Started session #{id}")
-        %{"ok" => true, "session_id" => id, "status" => "ON"}
+        Reply.ok(%{"session_id" => id, "status" => "ON"})
 
       {:error, reason} ->
         Logger.error("[Hypnosis] Failed to start session: #{reason}")
-        %{"ok" => false, "error" => reason}
+        Reply.error(reason)
     end
   end
 
-  defp stop_hypnosis(tenant_id) do
-    # Find an active hypnosis session for this tenant.
-    # Since we can only have one hypnosis session at a time, we just look for the first one.
-    case find_hypnosis_session(tenant_id) do
-      {:ok, id} ->
-        SessionServer.finish(id)
-        Logger.info("[Hypnosis] Finished session #{id}")
-        %{"ok" => true, "status" => "OFF"}
+  defp leave do
+    ids = SessionServer.open_hypnosis_ids()
+    Enum.each(ids, &SessionServer.finish/1)
 
-      {:error, reason} ->
-        Logger.info("[Hypnosis] No active session to stop: #{reason}")
-        # Idempotent
-        %{"ok" => true, "status" => "OFF"}
+    case SessionServer.open_hypnosis_ids() do
+      [] ->
+        Logger.info("[Hypnosis] Closed #{length(ids)} session(s)")
+        Reply.ok(%{"status" => "OFF", "closed" => length(ids)})
+
+      left ->
+        Logger.error("[Hypnosis] #{length(left)} session(s) did not close")
+        Reply.error("the session did not close; try again")
     end
   end
 
-  defp find_hypnosis_session(_tenant_id) do
-    ids = SessionServer.ids()
-
-    case Enum.find_value(ids, fn id ->
-           if SessionServer.get_type(id) == "hypnosis", do: id, else: nil
-         end) do
-      nil -> {:error, "no active hypnosis session"}
-      id -> {:ok, id}
+  defp open_session do
+    case SessionServer.open_hypnosis_ids() do
+      [id | _] -> {:ok, id}
+      [] -> :none
     end
   end
+
+  defp payload(message), do: message["payload"] || message
 end

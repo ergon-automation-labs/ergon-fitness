@@ -59,7 +59,7 @@ defmodule BotArmyFitness.SessionServer do
 
   def pause(id), do: call(id, :pause)
 
-  def logout(id), do: call(id, :logout)
+  def toggle_cannabis(id), do: call(id, :toggle_cannabis)
 
   # A session that clocked out is *gone*, and a client asking about it must get a word,
   # not an exit: an exit in a lens's tick loop is a page that stops painting.
@@ -106,13 +106,11 @@ defmodule BotArmyFitness.SessionServer do
     end)
   end
 
-  defp call(id, message) do
-    GenServer.call(via(id), message)
-  catch
-    :exit, _ -> {:error, :not_found}
-  end
-
-  def get_type(id), do: call(id, :type)
+  @doc """
+  The hypnosis sessions still running. A closed session's process stays to repeat its
+  summary, so being held is not the same as being open.
+  """
+  def open_hypnosis_ids, do: Enum.filter(ids(), &(call(&1, :open_type) == "hypnosis"))
 
   defp via(id), do: {:via, Registry, {@registry, id}}
 
@@ -128,15 +126,26 @@ defmodule BotArmyFitness.SessionServer do
       "Fitness session #{session.id} opened: #{session.minutes} min, zone #{session.lo}-#{session.hi}"
     )
 
-    Process.send_after(self(), :check_sleep, @sleep_timeout_ms)
+    if session.type == "hypnosis", do: check_sleep_in(@sleep_timeout_ms)
 
-    {:ok, %{session: session, logged: nil, beat_error: nil, last_beat: nil, markers: []}}
+    {:ok,
+     %{
+       session: session,
+       logged: nil,
+       beat_error: nil,
+       last_beat: nil,
+       markers: [],
+       opened_at: Session.now_ms()
+     }}
   end
 
   @impl true
   def handle_call(:id, _from, state), do: {:reply, state.session.id, state}
 
-  def handle_call(:type, _from, state), do: {:reply, state.session.type, state}
+  def handle_call(:open_type, _from, %{logged: nil} = state),
+    do: {:reply, state.session.type, state}
+
+  def handle_call(:open_type, _from, state), do: {:reply, nil, state}
 
   def handle_call(:pause, _from, state) do
     new_val = !state.session.paused
@@ -144,18 +153,14 @@ defmodule BotArmyFitness.SessionServer do
     {:reply, new_val, %{state | session: new_session}}
   end
 
-  def handle_call(:logout, _from, state) do
-    {summary, state} = close(state)
-    {:reply, {:ok, summary}, state}
-  end
-
-  def handle_call(:cannabis, _from, state), do: {:reply, state.session.cannabis, state}
-
-  def handle_call({:toggle_cannabis, _from}, state) do
+  def handle_call(:toggle_cannabis, _from, state) do
     new_val = !state.session.cannabis
     new_session = %{state.session | cannabis: new_val}
     {:reply, new_val, %{state | session: new_session}}
   end
+
+  def handle_call({:mark, _label}, _from, %{logged: logged} = state) when logged != nil,
+    do: {:reply, {:error, :closed}, state}
 
   def handle_call({:mark, label}, _from, state) do
     now = Session.now_ms()
@@ -191,9 +196,6 @@ defmodule BotArmyFitness.SessionServer do
   def handle_cast({:beat, bpm, now}, state) do
     state = state |> keep(bpm, now) |> tick(bpm, now)
 
-    # Reset the sleep timer on every beat.
-    Process.send_after(self(), :check_sleep, @sleep_timeout_ms)
-
     {:noreply, %{state | last_beat: %{bpm: bpm, at: now}}}
   end
 
@@ -204,25 +206,27 @@ defmodule BotArmyFitness.SessionServer do
   defp fresh_beat(_state, _now), do: nil
 
   @impl true
+  def handle_info(:check_sleep, %{logged: logged} = state) when logged != nil,
+    do: {:noreply, state}
+
+  # Silence is counted from the last beat, or from the opening when no beat ever came: a
+  # strap that was never on is the quietest session there is, and it must close too.
   def handle_info(:check_sleep, state) do
-    # Only auto-close hypnosis sessions; regular workouts end by the clock.
-    if state.session.type == "hypnosis" and state.last_beat != nil do
-      now = Session.now_ms()
+    heard = if state.last_beat, do: state.last_beat.at, else: state.opened_at
+    left = heard + @sleep_timeout_ms - Session.now_ms()
 
-      if now - state.last_beat.at >= @sleep_timeout_ms do
-        Logger.info(
-          "[SessionServer] Hypnosis session #{state.session.id} timed out (auto-sleep close)"
-        )
-
-        {_summary, state} = close(state)
-        {:noreply, state}
-      else
-        {:noreply, state}
-      end
+    if left <= 0 do
+      Logger.info("[SessionServer] Hypnosis session #{state.session.id} closed: no heartbeat")
+      {_summary, state} = close(state)
+      {:noreply, state}
     else
+      check_sleep_in(left)
       {:noreply, state}
     end
   end
+
+  defp check_sleep_in(ms),
+    do: Process.send_after(self(), :check_sleep, min(ms, @sleep_timeout_ms))
 
   # A beat is kept; a poll is not. `fitness.session.state` also carries a bpm, and appending
   # from there would keep a beat for every look the lens took -- an extra row every few
@@ -297,8 +301,7 @@ defmodule BotArmyFitness.SessionServer do
       markers_log =
         state.markers
         |> Enum.reverse()
-        |> Enum.map(fn m -> "#{m.at}: #{m.label}" end)
-        |> Enum.join(", ")
+        |> Enum.map_join(", ", fn m -> "#{m.at}: #{m.label}" end)
 
       Logger.info("[SessionServer] Session #{session.id} markers: #{markers_log}")
     end

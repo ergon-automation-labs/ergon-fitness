@@ -1,0 +1,229 @@
+defmodule BotArmyFitness.Handlers.HypnosisHandlerTest do
+  @moduledoc """
+  The five hypnosis controls as the lens presses them, and the session that closes itself.
+  """
+  use ExUnit.Case
+  @moduletag :handlers
+
+  import Mox
+
+  alias BotArmyFitness.Handlers.{HypnosisHandler, MarkerHandler}
+  alias BotArmyFitness.{Session, SessionServer}
+
+  @registry BotArmyFitness.SessionRegistry
+  @twenty_minutes 20 * 60 * 1000
+
+  setup :set_mox_global
+  setup :verify_on_exit!
+
+  setup do
+    stub(BotArmyFitness.HrStoreMock, :append, fn _ -> :ok end)
+    stub(BotArmyFitness.HrStoreMock, :zone_seconds, fn _, _, _ -> {:ok, 0} end)
+    HypnosisHandler.handle_logout(%{})
+    on_exit(fn -> Enum.each(SessionServer.open_hypnosis_ids(), &stop/1) end)
+    :ok
+  end
+
+  defp said(reply) when is_binary(reply), do: Jason.decode!(reply)
+
+  defp start do
+    assert %{"ok" => true, "data" => %{"status" => "ON", "session_id" => id}} =
+             said(HypnosisHandler.handle_toggle(%{"on" => "true"}))
+
+    id
+  end
+
+  defp pid(id) do
+    [{pid, _}] = Registry.lookup(@registry, id)
+    pid
+  end
+
+  defp stop(id),
+    do: DynamicSupervisor.terminate_child(BotArmyFitness.SessionSupervisor, pid(id))
+
+  defp held(id), do: :sys.get_state(pid(id))
+
+  describe "Training" do
+    test "on opens one session, and on again answers with the same one" do
+      id = start()
+      assert start() == id
+      assert SessionServer.open_hypnosis_ids() == [id]
+    end
+
+    test "off closes it, and off again is still ok" do
+      start()
+
+      assert %{"ok" => true, "data" => %{"status" => "OFF", "closed" => 1}} =
+               said(HypnosisHandler.handle_toggle(%{"on" => "false"}))
+
+      assert %{"ok" => true, "data" => %{"status" => "OFF", "closed" => 0}} =
+               said(HypnosisHandler.handle_toggle(%{"on" => "false"}))
+    end
+
+    test "an envelope is read like a plain body" do
+      assert %{"data" => %{"status" => "ON"}} =
+               said(HypnosisHandler.handle_toggle(%{"payload" => %{"on" => true}}))
+    end
+  end
+
+  describe "Log Out" do
+    test "ends the session and writes no workout" do
+      # No :create expectation: a workout written here would fail the test.
+      id = start()
+
+      assert %{"ok" => true, "data" => %{"status" => "OFF", "closed" => 1}} =
+               said(HypnosisHandler.handle_logout(%{}))
+
+      assert SessionServer.open_hypnosis_ids() == []
+      assert held(id).logged["workout_id"] == nil
+    end
+
+    test "ends the second session too, not the one already closed" do
+      first = start()
+      HypnosisHandler.handle_logout(%{})
+      second = start()
+      refute second == first
+
+      assert %{"data" => %{"closed" => 1}} = said(HypnosisHandler.handle_logout(%{}))
+      assert held(second).logged
+      assert SessionServer.open_hypnosis_ids() == []
+    end
+
+    test "works while paused" do
+      start()
+      HypnosisHandler.handle_pause(%{})
+
+      assert %{"ok" => true, "data" => %{"closed" => 1}} =
+               said(HypnosisHandler.handle_logout(%{}))
+    end
+
+    test "closes every open session, and leaves a workout alone" do
+      start()
+
+      {:ok, _, _} =
+        SessionServer.start_session(%{
+          "type" => "hypnosis",
+          "minutes" => 5,
+          "zone" => %{"lo" => 60, "hi" => 100}
+        })
+
+      {:ok, workout, _} =
+        SessionServer.start_session(%{"minutes" => 5, "zone" => %{"lo" => 130, "hi" => 150}})
+
+      assert %{"data" => %{"closed" => 2}} = said(HypnosisHandler.handle_logout(%{}))
+      assert held(workout).logged == nil
+      stop(workout)
+    end
+
+    test "with nothing open is ok, never a refusal" do
+      assert %{"ok" => true, "data" => %{"status" => "OFF", "closed" => 0}} =
+               said(HypnosisHandler.handle_logout(%{}))
+    end
+  end
+
+  describe "Pause" do
+    test "turns on, then off" do
+      start()
+      assert %{"data" => %{"paused" => true}} = said(HypnosisHandler.handle_pause(%{}))
+      assert %{"data" => %{"paused" => false}} = said(HypnosisHandler.handle_pause(%{}))
+    end
+
+    test "with nothing open says so" do
+      assert %{"ok" => false, "error" => "no active hypnosis session"} =
+               said(HypnosisHandler.handle_pause(%{}))
+    end
+  end
+
+  describe "SOMA" do
+    test "turns on, then off" do
+      start()
+      press = %{"key" => "cannabis", "value" => "on"}
+      assert %{"data" => %{"value" => true}} = said(HypnosisHandler.handle_state(press))
+      assert %{"data" => %{"value" => false}} = said(HypnosisHandler.handle_state(press))
+    end
+
+    test "with nothing open, or an unknown key, is refused" do
+      assert %{"ok" => false} = said(HypnosisHandler.handle_state(%{"key" => "cannabis"}))
+
+      assert %{"ok" => false, "error" => "unknown state key"} =
+               said(HypnosisHandler.handle_state(%{"key" => "other"}))
+    end
+  end
+
+  describe "the markers" do
+    test "land on the open session" do
+      id = start()
+
+      assert %{"ok" => true, "data" => %{"session_id" => ^id, "marker" => marker}} =
+               said(MarkerHandler.handle_mark(%{"label" => "chastity_thought"}))
+
+      assert marker["label"] == "chastity_thought"
+      assert [%{label: "chastity_thought"}] = held(id).markers
+    end
+
+    test "are refused once the session is closed, or without a label" do
+      id = start()
+      assert %{"ok" => false} = said(MarkerHandler.handle_mark(%{}))
+      HypnosisHandler.handle_logout(%{})
+
+      assert %{"ok" => false} = said(MarkerHandler.handle_mark(%{"label" => "x"}))
+
+      assert %{"ok" => false} =
+               said(MarkerHandler.handle_mark(%{"label" => "x", "session_id" => id}))
+    end
+  end
+
+  describe "through the consumer, with the plain bodies the lens sends" do
+    defp press(subject, body) do
+      state = %{subscriptions: [], conn: nil, opts: [], reconnect_attempt: 0}
+      msg = %{topic: subject, body: Jason.encode!(body), headers: [], reply_to: nil}
+      assert {:noreply, ^state} = BotArmyFitness.NATS.Consumer.handle_info({:msg, msg}, state)
+    end
+
+    test "every control reaches the session" do
+      press("fitness.hypnosis.toggle", %{"on" => "true"})
+      assert [id] = SessionServer.open_hypnosis_ids()
+
+      press("fitness.hypnosis.pause", %{})
+      press("fitness.hypnosis.state", %{"key" => "cannabis", "value" => "on"})
+      press("fitness.session.mark", %{"label" => "cage_focus"})
+
+      assert %{session: %{paused: true, cannabis: true}, markers: [%{label: "cage_focus"}]} =
+               held(id)
+
+      press("fitness.hypnosis.logout", %{})
+      assert SessionServer.open_hypnosis_ids() == []
+    end
+  end
+
+  describe "the auto-close" do
+    defp backdate(id, fields), do: :sys.replace_state(pid(id), &Map.merge(&1, fields))
+
+    defp check(id) do
+      send(pid(id), :check_sleep)
+      held(id).logged
+    end
+
+    test "closes a session no heartbeat ever reached" do
+      id = start()
+      backdate(id, %{opened_at: Session.now_ms() - @twenty_minutes})
+      assert check(id)
+      assert SessionServer.open_hypnosis_ids() == []
+    end
+
+    test "closes twenty minutes after the last heartbeat" do
+      id = start()
+      backdate(id, %{last_beat: %{bpm: 70, at: Session.now_ms() - @twenty_minutes}})
+      assert check(id)
+    end
+
+    test "leaves a new session, and an old one still beating, open" do
+      id = start()
+      refute check(id)
+
+      backdate(id, %{opened_at: Session.now_ms() - 5 * @twenty_minutes})
+      SessionServer.beat_all(70)
+      refute check(id)
+    end
+  end
+end

@@ -5,32 +5,32 @@ defmodule BotArmyFitness.Handlers.MarkerHandler do
   require Logger
 
   alias BotArmyFitness.SessionServer
+  alias BotArmyLibraryRuntime.NATS.Reply
 
   def handle_mark(message) do
-    tenant_id = message["tenant_id"] || BotArmyLibraryCore.Tenant.default_tenant_id()
-    session_id = message["session_id"] || find_active_hypnosis_session(tenant_id)
-    label = message["label"]
+    body = message["payload"] || message
+    session_id = body["session_id"] || List.first(SessionServer.open_hypnosis_ids())
+    label = body["label"]
 
-    if session_id == nil or label == nil do
-      %{"ok" => false, "error" => "could not identify active session or label"}
-    else
-      case SessionServer.mark(session_id, label) do
-        {:ok, marker} ->
-          Logger.info("[MarkerHandler] Marked #{label} for session #{session_id}")
-          %{"ok" => true, "marker" => marker}
+    cond do
+      not is_binary(label) or String.trim(label) == "" ->
+        Reply.error("a marker needs a label", :validation_error)
 
-        {:error, reason} ->
-          Logger.error("[MarkerHandler] Failed to mark session #{session_id}: #{reason}")
-          %{"ok" => false, "error" => reason}
-      end
+      is_nil(session_id) ->
+        Reply.error("no active hypnosis session to mark", :not_found)
+
+      true ->
+        mark(session_id, label)
     end
   end
 
-  defp find_active_hypnosis_session(tenant_id) do
-    ids = SessionServer.ids()
+  defp mark(session_id, label) do
+    case SessionServer.mark(session_id, label) do
+      {:ok, marker} ->
+        Reply.ok(%{"session_id" => session_id, "marker" => marker})
 
-    Enum.find_value(ids, fn id ->
-      if SessionServer.get_type(id) == "hypnosis", do: id, else: nil
-    end)
+      {:error, _} ->
+        Reply.error("session #{session_id} is over; nothing was marked", :not_found)
+    end
   end
 end
