@@ -170,7 +170,7 @@ defmodule BotArmyFitness.NATS.Consumer do
     %{
       subject: "fitness.hypnosis.logout",
       type: :request_reply,
-      description: "Log out of hypnosis session (Tier 2 de-escalation)"
+      description: "Call her stop: the house goes silent and any hypnosis session closes"
     },
     %{
       subject: "fitness.hypnosis.state",

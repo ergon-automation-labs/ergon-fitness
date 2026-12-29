@@ -10,6 +10,7 @@ config :bot_army_fitness, :gear_setup_store, BotArmyFitness.GearSetupStoreMock
 # `BotArmyFitness.HrStoreMock` themselves; making every session test answer "what is
 # zone_seconds" would be a fixture standing in for a fact (`not_running`).
 config :bot_army_fitness, :hr_store, BotArmyFitness.HrStore.Null
+config :bot_army_fitness, :house_stop, BotArmyFitness.HouseStopMock
 
 # Test against Kubernetes PostgreSQL (via NodePort)
 # Uses same configuration as production, just with test database

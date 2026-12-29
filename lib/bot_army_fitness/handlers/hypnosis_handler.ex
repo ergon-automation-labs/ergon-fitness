@@ -2,12 +2,15 @@ defmodule BotArmyFitness.Handlers.HypnosisHandler do
   @moduledoc """
   Handler for hypnosis sessions: telemetry-only heart rate tracking.
 
-  Leaving always answers ok. Log Out and Training-off close every open hypnosis session, and
-  with none open they say so rather than refuse: a way out must never look like a locked door.
+  Training-off and Log Out close every open hypnosis session, and with none open they say so
+  rather than refuse: a way out must never look like a locked door.
+
+  Log Out also calls her stop, which silences the house until she lifts it. It answers ok
+  only when the house confirmed it, because a stop nobody heard must not read as a stop.
   """
   require Logger
 
-  alias BotArmyFitness.SessionServer
+  alias BotArmyFitness.{HouseStop, SessionServer}
   alias BotArmyLibraryRuntime.NATS.Reply
 
   @not_open "no active hypnosis session"
@@ -18,7 +21,23 @@ defmodule BotArmyFitness.Handlers.HypnosisHandler do
     if body["on"] in [true, "true"], do: start_hypnosis(body), else: leave()
   end
 
-  def handle_logout(_message), do: leave()
+  def handle_logout(_message) do
+    # The stop first: closing the heart session must never be what delays it.
+    stop = HouseStop.call()
+    {closed, left} = close_all()
+
+    cond do
+      stop != :ok ->
+        Logger.error("[Hypnosis] Log Out: the house did not confirm the stop: #{inspect(stop)}")
+        Reply.error("the house did not hear the stop. Press Log Out again", :stop_not_heard)
+
+      left > 0 ->
+        Reply.error("everything is stopped except heart tracking. Press Log Out again")
+
+      true ->
+        Reply.ok(%{"status" => "OFF", "closed" => closed, "house" => "stopped"})
+    end
+  end
 
   @doc "Whether a session is open, and how it is set. Looking never changes anything."
   def handle_status(_message) do
@@ -93,18 +112,18 @@ defmodule BotArmyFitness.Handlers.HypnosisHandler do
   end
 
   defp leave do
+    case close_all() do
+      {closed, 0} -> Reply.ok(%{"status" => "OFF", "closed" => closed})
+      {_closed, _left} -> Reply.error("the session did not close; try again")
+    end
+  end
+
+  defp close_all do
     ids = SessionServer.open_hypnosis_ids()
     Enum.each(ids, &SessionServer.finish/1)
-
-    case SessionServer.open_hypnosis_ids() do
-      [] ->
-        Logger.info("[Hypnosis] Closed #{length(ids)} session(s)")
-        Reply.ok(%{"status" => "OFF", "closed" => length(ids)})
-
-      left ->
-        Logger.error("[Hypnosis] #{length(left)} session(s) did not close")
-        Reply.error("the session did not close; try again")
-    end
+    left = length(SessionServer.open_hypnosis_ids())
+    Logger.info("[Hypnosis] Closed #{length(ids) - left} session(s), #{left} still open")
+    {length(ids) - left, left}
   end
 
   defp open_session do

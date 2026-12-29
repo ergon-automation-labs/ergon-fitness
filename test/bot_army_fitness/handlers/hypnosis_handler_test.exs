@@ -8,7 +8,7 @@ defmodule BotArmyFitness.Handlers.HypnosisHandlerTest do
   import Mox
 
   alias BotArmyFitness.Handlers.{HypnosisHandler, MarkerHandler}
-  alias BotArmyFitness.{Session, SessionServer}
+  alias BotArmyFitness.{HouseStop, Session, SessionServer}
 
   @registry BotArmyFitness.SessionRegistry
   @twenty_minutes 20 * 60 * 1000
@@ -19,6 +19,7 @@ defmodule BotArmyFitness.Handlers.HypnosisHandlerTest do
   setup do
     stub(BotArmyFitness.HrStoreMock, :append, fn _ -> :ok end)
     stub(BotArmyFitness.HrStoreMock, :zone_seconds, fn _, _, _ -> {:ok, 0} end)
+    stub(BotArmyFitness.HouseStopMock, :call, fn -> :ok end)
     HypnosisHandler.handle_logout(%{})
     on_exit(fn -> Enum.each(SessionServer.open_hypnosis_ids(), &stop/1) end)
     :ok
@@ -87,6 +88,38 @@ defmodule BotArmyFitness.Handlers.HypnosisHandlerTest do
       assert %{"data" => %{"closed" => 1}} = said(HypnosisHandler.handle_logout(%{}))
       assert held(second).logged
       assert SessionServer.open_hypnosis_ids() == []
+    end
+
+    test "calls the stop even with no session open, and Training off does not" do
+      expect(BotArmyFitness.HouseStopMock, :call, 1, fn -> :ok end)
+      HypnosisHandler.handle_toggle(%{"on" => "false"})
+      assert %{"data" => %{"house" => "stopped"}} = said(HypnosisHandler.handle_logout(%{}))
+    end
+
+    test "never says it worked when the house did not hear, and still ends the session" do
+      start()
+      stub(BotArmyFitness.HouseStopMock, :call, fn -> {:error, :timeout} end)
+
+      assert %{"ok" => false, "error" => "the house did not hear the stop" <> _} =
+               said(HypnosisHandler.handle_logout(%{}))
+
+      assert SessionServer.open_hypnosis_ids() == []
+    end
+
+    test "only a reply that says the stop is in place counts as heard" do
+      yes = %{"ok" => true, "data" => %{"window" => %{"paused" => true}}}
+      assert HouseStop.heard({:ok, yes}) == :ok
+      assert HouseStop.heard({:ok, %{body: Jason.encode!(yes)}}) == :ok
+
+      for no <- [
+            {:ok, %{"ok" => true, "data" => %{"window" => %{"paused" => false}}}},
+            {:ok, %{"ok" => false, "error" => "x"}},
+            {:ok, "not json"},
+            {:error, :timeout},
+            {:timeout, 3_000}
+          ] do
+        assert {:error, _} = HouseStop.heard(no)
+      end
     end
 
     test "works while paused" do

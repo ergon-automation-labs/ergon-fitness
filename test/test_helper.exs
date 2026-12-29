@@ -7,6 +7,7 @@ Mox.defmock(BotArmyFitness.WorkoutSetStoreMock, for: BotArmyFitness.WorkoutSetSt
 Mox.defmock(BotArmyFitness.GearSetupStoreMock, for: BotArmyFitness.GearSetupStoreBehaviour)
 Mox.defmock(BotArmyFitness.LensGreetingStoreMock, for: BotArmyFitness.LensGreetingStoreBehaviour)
 Mox.defmock(BotArmyFitness.HrStoreMock, for: BotArmyFitness.HrStore)
+Mox.defmock(BotArmyFitness.HouseStopMock, for: BotArmyFitness.HouseStop)
 
 # The store a host with no series cluster has. It is not an error: a session that cannot
 # keep its beats still runs, and `not_running` is the truth rather than a mock standing in
