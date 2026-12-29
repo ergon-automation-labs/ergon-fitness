@@ -61,6 +61,8 @@ defmodule BotArmyFitness.SessionServer do
 
   def toggle_cannabis(id), do: call(id, :toggle_cannabis)
 
+  def hypnosis_status(id), do: call(id, :hypnosis_status)
+
   # A session that clocked out is *gone*, and a client asking about it must get a word,
   # not an exit: an exit in a lens's tick loop is a page that stops painting.
   defp call(id, message) do
@@ -146,6 +148,17 @@ defmodule BotArmyFitness.SessionServer do
     do: {:reply, state.session.type, state}
 
   def handle_call(:open_type, _from, state), do: {:reply, nil, state}
+
+  def handle_call(:hypnosis_status, _from, %{logged: nil, session: session} = state) do
+    {:reply,
+     %{
+       paused: session.paused == true,
+       cannabis: session.cannabis == true,
+       started_at: session.started_at
+     }, state}
+  end
+
+  def handle_call(:hypnosis_status, _from, state), do: {:reply, {:error, :closed}, state}
 
   def handle_call(:pause, _from, state) do
     new_val = !state.session.paused

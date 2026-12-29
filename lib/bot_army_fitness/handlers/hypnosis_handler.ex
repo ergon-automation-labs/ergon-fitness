@@ -20,6 +20,22 @@ defmodule BotArmyFitness.Handlers.HypnosisHandler do
 
   def handle_logout(_message), do: leave()
 
+  @doc "Whether a session is open, and how it is set. Looking never changes anything."
+  def handle_status(_message) do
+    with {:ok, id} <- open_session(),
+         %{} = held <- SessionServer.hypnosis_status(id) do
+      Reply.ok(%{
+        "status" => "ON",
+        "session_id" => id,
+        "paused" => held.paused,
+        "soma" => if(held.cannabis, do: "on", else: "off"),
+        "started_at" => held.started_at
+      })
+    else
+      _ -> Reply.ok(%{"status" => "OFF", "paused" => false, "soma" => "off"})
+    end
+  end
+
   def handle_pause(_message) do
     with {:ok, id} <- open_session(),
          paused when is_boolean(paused) <- SessionServer.pause(id) do

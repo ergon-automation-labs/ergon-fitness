@@ -158,6 +158,11 @@ defmodule BotArmyFitness.NATS.Consumer do
       description: "Toggle hypnosis telemetry session"
     },
     %{
+      subject: "fitness.hypnosis.status",
+      type: :request_reply,
+      description: "Whether a hypnosis session is open: status ON/OFF, paused, soma"
+    },
+    %{
       subject: "fitness.hypnosis.pause",
       type: :request_reply,
       description: "Pause/Resume hypnosis telemetry steering"
@@ -683,6 +688,12 @@ defmodule BotArmyFitness.NATS.Consumer do
         publish_reply(
           nats_msg.reply_to,
           BotArmyFitness.Handlers.HypnosisHandler.handle_toggle(message)
+        )
+
+      "fitness.hypnosis.status" ->
+        publish_reply(
+          nats_msg.reply_to,
+          BotArmyFitness.Handlers.HypnosisHandler.handle_status(message)
         )
 
       "fitness.hypnosis.pause" ->

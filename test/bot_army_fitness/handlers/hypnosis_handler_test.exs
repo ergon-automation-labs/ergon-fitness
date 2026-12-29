@@ -121,6 +121,30 @@ defmodule BotArmyFitness.Handlers.HypnosisHandlerTest do
     end
   end
 
+  describe "the status" do
+    defp status, do: said(HypnosisHandler.handle_status(%{}))
+
+    test "is OFF before a session, ON during it, and OFF after Log Out" do
+      assert %{"ok" => true, "data" => %{"status" => "OFF", "soma" => "off"}} = status()
+      id = start()
+
+      assert %{"data" => %{"status" => "ON", "session_id" => ^id, "paused" => false}} = status()
+
+      HypnosisHandler.handle_logout(%{})
+      assert %{"data" => %{"status" => "OFF"}} = status()
+    end
+
+    test "says paused and SOMA as they are set, and looking changes neither" do
+      start()
+      HypnosisHandler.handle_pause(%{})
+      HypnosisHandler.handle_state(%{"key" => "cannabis"})
+
+      for _ <- 1..2 do
+        assert %{"data" => %{"paused" => true, "soma" => "on"}} = status()
+      end
+    end
+  end
+
   describe "Pause" do
     test "turns on, then off" do
       start()
