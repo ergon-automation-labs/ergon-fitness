@@ -61,7 +61,7 @@ defmodule BotArmyFitness.SessionServer do
 
   def toggle_cannabis(id), do: call(id, :toggle_cannabis)
 
-  def hypnosis_status(id), do: call(id, :hypnosis_status)
+  def telemetry_status(id), do: call(id, :telemetry_status)
 
   # A session that clocked out is *gone*, and a client asking about it must get a word,
   # not an exit: an exit in a lens's tick loop is a page that stops painting.
@@ -109,10 +109,10 @@ defmodule BotArmyFitness.SessionServer do
   end
 
   @doc """
-  The hypnosis sessions still running. A closed session's process stays to repeat its
+  The telemetry sessions still running. A closed session's process stays to repeat its
   summary, so being held is not the same as being open.
   """
-  def open_hypnosis_ids, do: Enum.filter(ids(), &(call(&1, :open_type) == "hypnosis"))
+  def open_telemetry_ids, do: Enum.filter(ids(), &(call(&1, :open_type) == "telemetry"))
 
   defp via(id), do: {:via, Registry, {@registry, id}}
 
@@ -128,7 +128,7 @@ defmodule BotArmyFitness.SessionServer do
       "Fitness session #{session.id} opened: #{session.minutes} min, zone #{session.lo}-#{session.hi}"
     )
 
-    if session.type == "hypnosis", do: check_sleep_in(@sleep_timeout_ms)
+    if session.type == "telemetry", do: check_sleep_in(@sleep_timeout_ms)
 
     {:ok,
      %{
@@ -149,7 +149,7 @@ defmodule BotArmyFitness.SessionServer do
 
   def handle_call(:open_type, _from, state), do: {:reply, nil, state}
 
-  def handle_call(:hypnosis_status, _from, %{logged: nil, session: session} = state) do
+  def handle_call(:telemetry_status, _from, %{logged: nil, session: session} = state) do
     {:reply,
      %{
        paused: session.paused == true,
@@ -158,7 +158,7 @@ defmodule BotArmyFitness.SessionServer do
      }, state}
   end
 
-  def handle_call(:hypnosis_status, _from, state), do: {:reply, {:error, :closed}, state}
+  def handle_call(:telemetry_status, _from, state), do: {:reply, {:error, :closed}, state}
 
   def handle_call(:pause, _from, state) do
     new_val = !state.session.paused
@@ -229,7 +229,7 @@ defmodule BotArmyFitness.SessionServer do
     left = heard + @sleep_timeout_ms - Session.now_ms()
 
     if left <= 0 do
-      Logger.info("[SessionServer] Hypnosis session #{state.session.id} closed: no heartbeat")
+      Logger.info("[SessionServer] Telemetry session #{state.session.id} closed: no heartbeat")
       {_summary, state} = close(state)
       {:noreply, state}
     else
@@ -319,8 +319,8 @@ defmodule BotArmyFitness.SessionServer do
       Logger.info("[SessionServer] Session #{session.id} markers: #{markers_log}")
     end
 
-    # Hypnosis sessions are for telemetry, not for the workout log.
-    if session.type == "hypnosis" do
+    # Telemetry sessions are for telemetry, not for the workout log.
+    if session.type == "telemetry" do
       {summary, %{state | logged: summary, session: session}}
     else
       summary =

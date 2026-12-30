@@ -9,7 +9,7 @@ defmodule BotArmyFitness.Handlers.MarkerHandler do
 
   def handle_mark(message) do
     body = message["payload"] || message
-    session_id = body["session_id"] || List.first(SessionServer.open_hypnosis_ids())
+    session_id = body["session_id"] || List.first(SessionServer.open_telemetry_ids())
     label = body["label"]
 
     cond do
@@ -17,7 +17,7 @@ defmodule BotArmyFitness.Handlers.MarkerHandler do
         Reply.error("a marker needs a label", :validation_error)
 
       is_nil(session_id) ->
-        Reply.error("no active hypnosis session to mark", :not_found)
+        Reply.error("no active telemetry session to mark", :not_found)
 
       true ->
         mark(session_id, label)

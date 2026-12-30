@@ -153,29 +153,35 @@ defmodule BotArmyFitness.NATS.Consumer do
       description: "Add a marker to a live session"
     },
     %{
-      subject: "fitness.hypnosis.toggle",
+      subject: "fitness.telemetry.toggle",
       type: :request_reply,
-      description: "Toggle hypnosis telemetry session"
+      description: "Toggle telemetry telemetry session"
     },
     %{
-      subject: "fitness.hypnosis.status",
+      subject: "fitness.telemetry.status",
       type: :request_reply,
-      description: "Whether a hypnosis session is open: status ON/OFF, paused, soma"
+      description: "Whether a telemetry session is open: status ON/OFF, paused, soma"
     },
     %{
-      subject: "fitness.hypnosis.pause",
+      subject: "fitness.telemetry.pause",
       type: :request_reply,
-      description: "Pause/Resume hypnosis telemetry steering"
+      description: "Pause/Resume telemetry telemetry steering"
     },
     %{
-      subject: "fitness.hypnosis.logout",
+      subject: "fitness.telemetry.logout",
       type: :request_reply,
-      description: "Call her stop: the house goes silent and any hypnosis session closes"
+      description: "Call her stop: the house goes silent and any telemetry session closes"
     },
     %{
-      subject: "fitness.hypnosis.state",
+      subject: "fitness.telemetry.state",
       type: :request_reply,
-      description: "Toggle a state (e.g. cannabis) for a hypnosis session"
+      description: "Toggle a state (e.g. cannabis) for a telemetry session"
+    },
+    %{
+      subject: "fitness.telemetry.external",
+      type: :subscribe,
+      description:
+        "A measurement from outside this house (Google Health), published by the bridge's 6h poll"
     },
     %{
       subject: "fitness.hr.series",
@@ -451,6 +457,26 @@ defmodule BotArmyFitness.NATS.Consumer do
   # One handler's raise used to terminate this consumer, and this consumer holds every
   # fitness subscription — so a bad day for one verb took the whole bot off the bus. Catch
   # it here, name it once, and stay alive.
+  # The gateway's poll covers the last 24 hours and runs every 6 hours, so the
+  # same record arrives four times: a repeat is the normal case, not a fault.
+  # It is logged at debug because a log line per duplicate would be a log line
+  # about the poller, and one per real measurement is the thing worth reading.
+  defp handle_external_health(message) do
+    case BotArmyFitness.ExternalHealthStore.record(message) do
+      {:ok, :stored} ->
+        Logger.info("[Consumer] kept external health: #{inspect(message["metric"])}")
+        :ok
+
+      {:ok, :already_stored} ->
+        Logger.debug("[Consumer] external health already kept: #{inspect(message["metric"])}")
+        :ok
+
+      {:error, reason} ->
+        Logger.warning("[Consumer] external health not kept: #{inspect(reason)}")
+        {:error, reason}
+    end
+  end
+
   defp dispatch_guarded(subject, fun) do
     fun.()
     :ok
@@ -684,35 +710,38 @@ defmodule BotArmyFitness.NATS.Consumer do
           BotArmyFitness.Handlers.MarkerHandler.handle_mark(message)
         )
 
-      "fitness.hypnosis.toggle" ->
+      "fitness.telemetry.toggle" ->
         publish_reply(
           nats_msg.reply_to,
-          BotArmyFitness.Handlers.HypnosisHandler.handle_toggle(message)
+          BotArmyFitness.Handlers.TelemetryHandler.handle_toggle(message)
         )
 
-      "fitness.hypnosis.status" ->
+      "fitness.telemetry.status" ->
         publish_reply(
           nats_msg.reply_to,
-          BotArmyFitness.Handlers.HypnosisHandler.handle_status(message)
+          BotArmyFitness.Handlers.TelemetryHandler.handle_status(message)
         )
 
-      "fitness.hypnosis.pause" ->
+      "fitness.telemetry.pause" ->
         publish_reply(
           nats_msg.reply_to,
-          BotArmyFitness.Handlers.HypnosisHandler.handle_pause(message)
+          BotArmyFitness.Handlers.TelemetryHandler.handle_pause(message)
         )
 
-      "fitness.hypnosis.logout" ->
+      "fitness.telemetry.logout" ->
         publish_reply(
           nats_msg.reply_to,
-          BotArmyFitness.Handlers.HypnosisHandler.handle_logout(message)
+          BotArmyFitness.Handlers.TelemetryHandler.handle_logout(message)
         )
 
-      "fitness.hypnosis.state" ->
+      "fitness.telemetry.state" ->
         publish_reply(
           nats_msg.reply_to,
-          BotArmyFitness.Handlers.HypnosisHandler.handle_state(message)
+          BotArmyFitness.Handlers.TelemetryHandler.handle_state(message)
         )
+
+      "fitness.telemetry.external" ->
+        handle_external_health(message)
 
       "fitness.hr.series" ->
         publish_reply(

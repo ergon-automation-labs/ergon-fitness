@@ -7,7 +7,7 @@ if config_env() != :test do
   alias BotArmyLibraryRuntime.Ecto.RuntimeDbConfig
 
   db_config =
-    RuntimeDbConfig.resolve("BOT_ARMY_FITNESS", database: "ergon_fitness_dev", port: 30003)
+    RuntimeDbConfig.resolve("BOT_ARMY_FITNESS", database: "ergon_fitness", port: 30006)
 
   config(
     :bot_army_fitness,
