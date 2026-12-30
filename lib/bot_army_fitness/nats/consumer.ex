@@ -213,6 +213,19 @@ defmodule BotArmyFitness.NATS.Consumer do
       description: "Delete an all-day window, both ends required, and answer how many rows went"
     },
     %{
+      subject: "fitness.module.list",
+      type: :request_reply,
+      description:
+        "The modules this bot exposes: name, version, request and answer shape, and the capability the registry indexes"
+    },
+    %{
+      subject: "fitness.module.heart_rate",
+      type: :request_reply,
+      capabilities: ["heart_rate"],
+      description:
+        "What her heart is doing now: {window_s} -> bpm avg/min/max, beats, expected_beats, last_beat_at, stale"
+    },
+    %{
       subject: "fitness.heart.backfill",
       type: :request_reply,
       description:
@@ -771,6 +784,18 @@ defmodule BotArmyFitness.NATS.Consumer do
         publish_reply(
           nats_msg.reply_to,
           BotArmyFitness.Handlers.HeartHandler.handle_forget(message)
+        )
+
+      "fitness.module.list" ->
+        publish_reply(
+          nats_msg.reply_to,
+          BotArmyFitness.Handlers.HeartHandler.handle_module_list(message)
+        )
+
+      "fitness.module.heart_rate" ->
+        publish_reply(
+          nats_msg.reply_to,
+          BotArmyFitness.Handlers.HeartHandler.handle_module_snapshot(message)
         )
 
       "fitness.heart.backfill" ->

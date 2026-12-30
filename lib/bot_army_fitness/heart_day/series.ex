@@ -130,6 +130,47 @@ defmodule BotArmyFitness.HeartDay.Series do
 
   @doc "How many rows a day holds, without building its summary."
   @spec rows(String.t(), Date.t()) :: {:ok, non_neg_integer()} | {:error, term()}
+  @doc """
+  The last `window_seconds` of the stream: how fast it is, and how long ago it last spoke.
+
+  This is the only read here that asks "now" instead of "that day", and it exists because
+  a caller watching a pulse cannot ask a day-shaped question: `day/2` needs a date, and a
+  date is what you ask after the fact.
+
+  `age_s` is measured by the database's own clock against the newest row, not against the
+  clock of the host asking, because a host whose clock is a minute out would otherwise
+  report a fresh heart as a stale one.
+
+  An empty window is `{:ok, ...}` with `beats: 0` and no age: the strap being off is a fact
+  about the strap, and a refusal would make it look like a broken door.
+  """
+  def now(tenant_id, window_seconds) when is_integer(window_seconds) and window_seconds > 0 do
+    query(
+      """
+      SELECT count(*)::int8,
+             min(bpm)::float8, max(bpm)::float8, avg(bpm)::float8,
+             max(at),
+             extract(epoch FROM (now() - max(at)))::float8
+      FROM #{@table}
+      WHERE tenant_id = $1::uuid AND at >= now() - make_interval(secs => $2::int)
+      """,
+      [tenant_id, window_seconds],
+      fn %{rows: [[beats, lo, hi, avg, last_at, age]]} ->
+        {:ok,
+         %{
+           "beats" => beats,
+           "min" => lo,
+           "max" => hi,
+           "avg" => avg,
+           "last_beat_at" => last_at && iso8601(last_at),
+           "age_s" => age
+         }}
+      end
+    )
+  end
+
+  def now(_tenant_id, window_seconds), do: {:error, {:bad_window, window_seconds}}
+
   def rows(tenant_id, %Date{} = date) do
     {from, to} = window(date)
 

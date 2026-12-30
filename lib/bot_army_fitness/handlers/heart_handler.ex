@@ -64,6 +64,45 @@ defmodule BotArmyFitness.Handlers.HeartHandler do
   end
 
   @doc """
+  The heart rate module's snapshot: what her heart is doing now, with no id to look up.
+
+  A refusal here is only ever about the request or the cluster. A strap that is not on a
+  body is an answer -- `beats: 0`, `stale: true` -- because "nothing arrived" is the fact
+  the caller wanted, and an error would send it looking for a broken door.
+  """
+  def handle_module_snapshot(message) do
+    body = payload(message)
+
+    case BotArmyFitness.Modules.HeartRate.snapshot(%{"window_s" => body["window_s"]}) do
+      {:ok, snapshot} ->
+        Reply.ok(snapshot)
+
+      {:error, {:bad_window, value}} ->
+        Reply.error(
+          "window_s must be whole seconds between 1 and 3600, not #{inspect(value)}",
+          :validation_error
+        )
+
+      {:error, :not_running} ->
+        Reply.error(
+          "the beats live on the time-series cluster and this host cannot reach it",
+          :series_unavailable
+        )
+
+      {:error, {:series_error, why}} ->
+        Reply.error("could not read the stream (#{why})", :read_failed)
+
+      {:error, other} ->
+        Reply.error("could not read the stream (#{inspect(other)})", :read_failed)
+    end
+  end
+
+  @doc "The modules this bot exposes, so a bridge can ask what it is talking to."
+  def handle_module_list(_message) do
+    Reply.ok(%{"modules" => BotArmyFitness.Modules.HeartRate.list()})
+  end
+
+  @doc """
   One day of the stream.
 
   `date` is optional and defaults to the house's own today. It must parse, because a typo
